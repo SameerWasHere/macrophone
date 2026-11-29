@@ -43,7 +43,16 @@ final class AlertCenter {
     }
 
     /// Tells the phone. `windowID`: the window to picture when the alert has none yet.
-    func send(_ alert: MacAlert, windowID: CGWindowID? = nil) async {
+    /// `fromWatch`: the window-on-watch lookout sent it (a closed window is already off the list).
+    /// Anything else — an agent asking, the lookout over other windows, a chat answering — goes
+    /// only when its window is on watch (Nov 29 2026, Sameer: "I only want alerts when the user
+    /// turns on alerts for a specific window. Otherwise no alerts").
+    func send(_ alert: MacAlert, windowID: CGWindowID? = nil, fromWatch: Bool = false) async {
+        let wid = windowID ?? alert.ref.windowKey.flatMap(CGWindowID.init)
+        guard fromWatch || wid.map(app.windowAlerts.isWatching) == true else {
+            app.log.add("alert: \(alert.kind) in \(alert.appName) — not sent, its window isn't on watch")
+            return
+        }
         var a = alert
         if a.jpeg == nil, let windowID, CGPreflightScreenCaptureAccess() {
             a.jpeg = await Self.picture(windowID: windowID)
@@ -312,7 +321,7 @@ final class WindowAlertWatcher {
                     changedList = true
                     await app.alerts.send(MacAlert(ref: w.ref, appName: w.appName, title: w.title, kind: .closed,
                                                    headline: AlertWords.headline(.closed, app: w.appName, newLines: []),
-                                                   detail: "It's off watch now.", jpeg: w.lastJPEG))
+                                                   detail: "It's off watch now.", jpeg: w.lastJPEG), fromWatch: true)
                 } else {
                     watches[wid] = w
                 }
@@ -375,7 +384,7 @@ final class WindowAlertWatcher {
                     w.lastJPEG = await Task.detached(priority: .utility) { AlertCenter.jpeg(image) }.value
                     var a = alert
                     a.jpeg = w.lastJPEG
-                    await app.alerts.send(a)
+                    await app.alerts.send(a, fromWatch: true)
                 }
             } else if let signal = signal(for: wid, w: &w, at: now) {
                 // The Mac knows the chat answered (or the agent's turn ended), picture or no picture.
@@ -384,7 +393,7 @@ final class WindowAlertWatcher {
                     w.lastJPEG = await Task.detached(priority: .utility) { AlertCenter.jpeg(image) }.value
                     var a = alert
                     a.jpeg = w.lastJPEG
-                    await app.alerts.send(a)
+                    await app.alerts.send(a, fromWatch: true)
                 }
                 w.detector.told(at: now)
             }

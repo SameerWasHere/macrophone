@@ -314,7 +314,7 @@ final class AppModel: ObservableObject {
         // "When a chat answers you", and how it stands (Nov 8 2026): the Mac follows the chats this
         // phone writes to and tells it their answers while it's on.
         c.features.append(ChatAnswers.feature)
-        c.features.append((UserDefaults.standard.object(forKey: Settings.K.chatAnswers) as? Bool ?? true) ? ChatAnswers.onWord : ChatAnswers.offWord)
+        c.features.append(ChatAnswers.offWord)   // chats alert only when on watch (Nov 29 2026)
         // With the notification extension in the app, a picture that comes through iCloud shows too.
         if Bundle.main.builtInPlugInsURL.map({ FileManager.default.fileExists(atPath: $0.appendingPathComponent("MacrophoneAlerts.appex").path) }) == true {
             c.features.append(MacAlerts.cloudPictureFeature)

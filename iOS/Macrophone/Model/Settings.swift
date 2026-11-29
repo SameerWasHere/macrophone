@@ -76,8 +76,13 @@ final class Settings: ObservableObject {
         autoStopDelay = defaults.object(forKey: K.autoStopDelay) as? Double ?? 3
         historyEnabled = defaults.object(forKey: K.history) as? Bool ?? true
         watchAfterSending = defaults.object(forKey: K.watchAfterSending) as? Bool ?? true
-        agentAlerts = defaults.object(forKey: K.agentAlerts) as? Bool ?? true
-        chatAnswers = defaults.object(forKey: K.chatAnswers) as? Bool ?? true
+        // Alerts only for a window put on watch (Nov 29 2026, Sameer: "I only want alerts when the
+        // user turns on alerts for a specific window. Otherwise no alerts"). The two switches that
+        // alerted for any agent question or chat answer are gone and stay off, whatever was saved.
+        agentAlerts = false
+        chatAnswers = false
+        defaults.set(false, forKey: K.agentAlerts)
+        defaults.set(false, forKey: K.chatAnswers)
         typeAsISpeak = defaults.object(forKey: K.typeAsISpeak) as? Bool ?? false
         let custom = defaults.string(forKey: K.customInstructions) ?? ""
         customInstructions = custom

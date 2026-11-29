@@ -53,7 +53,9 @@ final class AttentionWatcher {
             app.alerts.cloudPictures = true
             app.log.add("alerts: a phone shows pictures from iCloud")
         }
-        let wanted = !app.server.phones(with: Attention.feature).isEmpty || !app.server.phones(with: MacAlerts.feature).isEmpty || (cloudWanted && CloudAlerts.available)
+        // Off (Nov 29 2026): it read only windows NOT on watch, and alerts now go only for windows
+        // on watch (AlertCenter.send), so it would look every five seconds for nothing.
+        let wanted = false
         if wanted, task == nil {
             task = Task { [weak self] in
                 while !Task.isCancelled {
