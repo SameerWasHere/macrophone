@@ -6,14 +6,12 @@ import MacrophoneKit
 /// writes one record per window into the person's own private iCloud database, and the phone's
 /// subscription has Apple push it. No server of ours, nothing collected. The record carries the
 /// alert's headline, the window's title, the line under it and a picture of the window
-/// (`CloudAlertRecord`); the phone's notification extension takes the picture and deletes the
-/// record. One record per window, overwritten, and any the phone never picked up (it was off) are
-/// deleted here after a day — so nothing stays in iCloud.
+/// (`CloudAlertRecord`); the phone's notification extension shows it. Each new alert's write also
+/// deletes the earlier ones, so only the latest alert waits in iCloud.
 enum CloudAlerts {
     static let container = "iCloud.com.sameer.macrophone"
-    /// The records written and when, so the ones the phone never took can be cleared.
+    /// The record written last, cleared by the next alert's write.
     private static let writtenKey = "alerts.cloud.written"
-    static let keepFor: TimeInterval = 24 * 3600
 
     /// Only a build signed with the iCloud entitlement may touch CloudKit (it stops the app
     /// otherwise); that build sets this key.
@@ -37,7 +35,13 @@ enum CloudAlerts {
         await makeZone()
         let r = CKRecord(recordType: CloudAlertRecord.recordType, recordID: CKRecord.ID(recordName: name, zoneID: zoneID))
         for (k, v) in fields { r[k] = v as CKRecordValue }
-        let op = CKModifyRecordsOperation(recordsToSave: [r])
+        // The records from earlier alerts go in this same write (Nov 29 2026). The phone's zone
+        // subscription pushes for every change, deletions too, and an iPhone can't drop an empty
+        // push: deleting on its own (the phone's extension did, and the day-old sweep) put a
+        // second "Something on your Mac needs you" after every real alert. One write, one push;
+        // at most one alert waits in iCloud.
+        let earlier = (UserDefaults.standard.dictionary(forKey: writtenKey) as? [String: Date] ?? [:]).keys.filter { $0 != name }
+        let op = CKModifyRecordsOperation(recordsToSave: [r], recordIDsToDelete: earlier.map { CKRecord.ID(recordName: $0, zoneID: zoneID) })
         op.savePolicy = .allKeys   // overwrite: each window keeps one record
         op.qualityOfService = .userInitiated
         let failure: String? = await withCheckedContinuation { c in
@@ -49,30 +53,8 @@ enum CloudAlerts {
             }
             database.add(op)
         }
-        if failure == nil {
-            var written = UserDefaults.standard.dictionary(forKey: writtenKey) as? [String: Date] ?? [:]
-            written[name] = Date()
-            UserDefaults.standard.set(written, forKey: writtenKey)
-        }
-        await sweep()
+        if failure == nil { UserDefaults.standard.set([name: Date()], forKey: writtenKey) }
         return failure
-    }
-
-    /// Deletes the records older than a day (deleting one the phone already took does nothing).
-    static func sweep() async {
-        guard available else { return }
-        let written = UserDefaults.standard.dictionary(forKey: writtenKey) as? [String: Date] ?? [:]
-        let old = written.filter { Date().timeIntervalSince($0.value) > keepFor }.map(\.key)
-        guard !old.isEmpty else { return }
-        let op = CKModifyRecordsOperation(recordsToSave: nil, recordIDsToDelete: old.map { CKRecord.ID(recordName: $0, zoneID: zoneID) })
-        op.qualityOfService = .utility
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            op.modifyRecordsResultBlock = { _ in c.resume() }
-            database.add(op)
-        }
-        var left = UserDefaults.standard.dictionary(forKey: writtenKey) as? [String: Date] ?? [:]
-        for k in old { left.removeValue(forKey: k) }
-        UserDefaults.standard.set(left, forKey: writtenKey)
     }
 
     // MARK: Probe (Nov 9 2026)

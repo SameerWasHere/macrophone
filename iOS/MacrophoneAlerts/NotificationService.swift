@@ -5,8 +5,8 @@ import UserNotifications
 /// The alert that came through iCloud while Macrophone was closed (Nov 6 2026). Apple's push
 /// carries only the headline and the window's title; this fetches the record the Mac wrote — the
 /// line under the headline and a picture of the window (`CloudAlertRecord`) — fills the
-/// notification in the same way the app does while it's open (`AlertNotification`), takes the
-/// window's older alert off the Lock Screen, and deletes the record, so nothing stays in iCloud.
+/// notification in the same way the app does while it's open (`AlertNotification`) and takes the
+/// window's older alert off the Lock Screen. The Mac clears the record with its next alert.
 final class NotificationService: UNNotificationServiceExtension {
     private var handler: ((UNNotificationContent) -> Void)?
     private var content: UNMutableNotificationContent?
@@ -37,12 +37,13 @@ final class NotificationService: UNNotificationServiceExtension {
                     alerts.append((id, alert))
                 }
             }
-            // One push per record written: this one shows the newest and takes only that one, so
-            // the next push still finds its own.
-            if let (id, alert) = alerts.max(by: { $0.1.at < $1.1.at }) {
+            // Show the newest. It is NOT deleted here (Nov 29 2026): a zone subscription pushes for
+            // every change, deletions too, so each delete came back as a second, empty alert —
+            // "Something on your Mac needs you" — after every real one. The Mac clears the older
+            // records in the same write as the next alert, which makes one push, not two.
+            if let (_, alert) = alerts.max(by: { $0.1.at < $1.1.at }) {
                 await AlertNotification.prepare(content, with: alert)
                 await AlertNotification.removeOlder(window: MacAlert.windowKey(alert.ref))
-                _ = try? await db.modifyRecords(saving: [], deleting: [id])
             } else {
                 content.title = "Your Mac"
             }
