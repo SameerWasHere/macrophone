@@ -121,7 +121,10 @@ extension MainView {
     /// content on the left side"), the deck down it with a window in hand.
     var sideBody: some View {
         GeometryReader { geo in
-            let h = posture.halves(for: .book, in: geo.size)
+            // A regular iPhone on its side: the side away from the camera's island has a safe
+            // area with nothing in it; the deck runs out into it, to a margin from the edge.
+            let reach = posture.phoneOnSide && !islandTrailing ? max(0, geo.safeAreaInsets.trailing - 14) : 0
+            let h = posture.halves(for: .book, in: CGSize(width: geo.size.width + reach, height: geo.size.height))
             // The left page meets the screen's rounded corners on three sides: the picture sits in
             // from them, so the curve never cuts the window's title bar or the answers under it.
             let inset = DuoLook.edgeInset
@@ -148,7 +151,10 @@ extension MainView {
             // the most a square picture can have with none of it under the 55 pt curve — and no band.
             let bleeds = macPageBleeds
             let clear = DuoLook.uprightMargin
-            let left = hand ? (bleeds ? 0 : clear) - safe.leading : inset
+            // A regular iPhone on its side: the camera's island is on one side; the picture
+            // stays in from it and goes out to the margin on the other.
+            let island = posture.phoneOnSide && safe.leading > clear && islandLeading
+            let left = island ? 0 : hand ? (bleeds ? 0 : clear) - safe.leading : inset
             let top = hand ? DuoLook.edgeTop - safe.top : inset
             let right = hand ? (h.mac.maxX + h.deck.minX) / 2 : h.mac.width
             let foot = hand ? geo.size.height + safe.bottom - (bleeds ? 0 : DuoLook.edgeTop) : geo.size.height - inset
@@ -173,10 +179,14 @@ extension MainView {
                         }
                     }
                 Color.clear.frame(width: gap)
+                // (A regular iPhone on its side, at rest: the column runs up beside the bar.)
+                let lift = posture.phoneOnSide && !hand ? max(0, safe.top - 6) : 0
                 DuoDeck(main: self, vertical: true)
-                    .frame(width: max(0, geo.size.width - h.deck.minX), height: deckHeight, alignment: .top)
+                    .frame(width: max(0, geo.size.width + reach - h.deck.minX), height: deckHeight + lift, alignment: .top)
                     .clipped()
+                    .padding(.top, -lift)
             }
+            .frame(width: geo.size.width + reach, height: geo.size.height, alignment: .topLeading)
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .animation(Motion.pick(Motion.settle, reduce: reduceMotion), value: h)
         }
@@ -194,6 +204,10 @@ extension MainView {
     // (Nov 17 2026: off for the fitted Whole Screen too — on his Duo the band read as a black bar
     // and the curve cut the foot. Everything in hand stays clear of the corners.)
     var macPageBleeds: Bool { false }
+
+    /// On its side, the end the camera's island is at (`Posture.island`).
+    var islandLeading: Bool { posture.island == .leading }
+    var islandTrailing: Bool { posture.island == .trailing }
 
     /// The keyboard page is up with a window in hand.
     var keyboardUp: Bool { watcher.isShowing && input.page == .keyboard }
@@ -1310,11 +1324,13 @@ struct DuoDeck: View {
                 // screen so that there is more room on the left for the window"); the left page is
                 // the window alone (its answers the next row here). The rest of its buttons are in the
                 // vertical bar, as before.
-                WatchHeaderBar(watcher: watcher, dragSwitch: true) { t, _ in
+                // (A regular iPhone on its side, and an iPad's column: too narrow for one row — on
+                // an iPad the window's name was cut to a letter, Dec 5 2026.)
+                WatchHeaderBar(watcher: watcher, twoRows: main.posture.phoneOnSide || Device.isPad, secondRowHidden: main.posture.phoneOnSide && keyboardAsked, dragSwitch: true) { t, _ in
                     watcher.say(t.title, symbol: "arrow.left.and.right")
                 }
                 // (An iPad has no vertical bar: the header holds every button, Full Screen too.)
-                .environment(\.fullScreenAvailable, Device.isPad)
+                .environment(\.fullScreenAvailable, Device.isPad || main.posture.phoneOnSide)
                 .padding(.horizontal, 12)
             }
             // (Held, dimmed, while the link comes back: the deck under them never moves for a blip.)
@@ -1643,7 +1659,11 @@ struct DuoGlance: View {
 
     private var showButton: some View {
         let target = model.selection.target
-        return Button { model.showWindowForPose() } label: { Label("Show it here", systemImage: "eye").fontWeight(.semibold) }
+        return Button { model.showWindowForPose() } label: {
+            // (A regular iPhone on its side: the page is narrow — the short word leaves the name its room.)
+            Label(Posture.shared.phoneOnSide ? "Show" : "Show it here", systemImage: "eye").fontWeight(.semibold)
+        }
+            .accessibilityLabel("Show it here")
             .duoProminentButton()
             .disabled(target == .clipboard || target == .frontApp ? !model.watcher.canWatchDesktop : false)
             .accessibilityHint("Takes the window in hand: tap to click, the trackpad, the keyboard and the mic.")
@@ -1684,6 +1704,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         if Posture.shared.hingeOpen { return .all }
         guard let screen = window?.windowScene?.screen ?? window?.screen else { return .portrait }
         let b = screen.bounds.size
-        return min(b.width, b.height) >= FoldPose.innerShortSide ? .all : .portrait
+        if min(b.width, b.height) >= FoldPose.innerShortSide { return .all }
+        // A Duo's cover stays upright; a regular iPhone turns on its side (Dec 5 2026).
+        return Posture.shared.hasHinge ? .portrait : .allButUpsideDown
     }
 }

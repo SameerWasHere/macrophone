@@ -33,6 +33,43 @@ final class Posture: ObservableObject {
     /// laptop (Nov 7 2026). The first inner layout waits, hidden, until the hinge speaks or
     /// `hingeWait` has passed.
     @Published private(set) var provisional = false
+    /// A regular iPhone held on its side (Dec 5 2026, Sameer: "works well in landscape mode on
+    /// standard iPhones"): laid out as the inner screen on its side — the Mac on the left, the
+    /// deck on the right — at a phone's sizes (`halves`, `DuoLook`). Never on a Duo or an iPad.
+    @Published private(set) var phoneOnSide = false
+    /// On its side, which end the camera's island is at: the picture keeps clear of it, the deck
+    /// runs out into the empty margin at the other end. Published, so turning the phone straight
+    /// from one side to the other (the size never changes) still lays it out again.
+    enum Island { case none, leading, trailing }
+    @Published private(set) var island: Island = .none
+    private var turnWatch: NSObjectProtocol?
+
+    /// Reads which way the screen is turned now; the system settles it a moment after the turn.
+    func readIsland() {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let now: Island = switch scene?.interfaceOrientation {
+        case .landscapeRight: .leading
+        case .landscapeLeft: .trailing
+        default: .none
+        }
+        if now != island { island = now }
+    }
+
+    private func watchTurns() {
+        guard turnWatch == nil, !Device.isPad else { return }
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        turnWatch = NotificationCenter.default.addObserver(forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.readIsland()
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                self?.readIsland()
+            }
+        }
+    }
+    /// This phone has a hinge (it has reported one): a Duo, whose cover stays upright. Remembered,
+    /// so the next launch knows before the hinge has spoken (a closed Duo held on its side would
+    /// otherwise start on its side for a moment).
+    private(set) var hasHinge = UserDefaults.standard.bool(forKey: "device.hasHinge")
     static let hingeWait: TimeInterval = 0.3
     /// What the pose was derived from, for the log and the tests (not published: see above).
     private(set) var reading: FoldReading = .none
@@ -80,11 +117,13 @@ final class Posture: ObservableObject {
         let stepped = FoldPose.deckRise(angle: angle) != FoldPose.deckRise(angle: self.angle)
         guard status != hinge || stepped else { self.angle = angle; return }
         let wasOpen = hingeOpen
+        let hadHinge = hasHinge
+        if status != nil, !hasHinge { hasHinge = true; UserDefaults.standard.set(true, forKey: "device.hasHinge") }
         hingeHeard = true
         hinge = status
         self.angle = angle
         recompute()
-        if hingeOpen != wasOpen {
+        if hingeOpen != wasOpen || hasHinge != hadHinge {
             // Opening or closing the phone: UIKit asks the delegate again which ways the app may
             // turn — before the scene has moved, so the answer can't wait on the scene's size.
             for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
@@ -102,6 +141,8 @@ final class Posture: ObservableObject {
         guard size != self.size || division != self.division else { return }
         self.size = size
         self.division = division
+        watchTurns()
+        readIsland()
         recompute()
     }
 
@@ -140,7 +181,11 @@ final class Posture: ObservableObject {
             }
         }
         #endif
-        let p = FoldPose.derive(r)
+        var p = FoldPose.derive(r)
+        // A regular iPhone on its side: the side layout, at a phone's sizes.
+        let side = !Device.isPad && !hasHinge && r.hinge == nil && p == .closed && r.size.width > r.size.height
+        if side { p = .open(landscape: true) }
+        if side != phoneOnSide { phoneOnSide = side }
         reading = r
         updateProvisional(p, reading: r)
         let rise = p.isFolded ? FoldPose.deckRise(angle: r.angle) : 0
@@ -159,7 +204,7 @@ final class Posture: ObservableObject {
     private func updateProvisional(_ p: FoldPose, reading r: FoldReading) {
         var guess = false
         if #available(iOS 27.1, *) {
-            guess = !Device.isPad && p.isInner && r.hinge == nil && !hingeHeard && !hingeWaitOver
+            guess = !Device.isPad && !phoneOnSide && p.isInner && r.hinge == nil && !hingeHeard && !hingeWaitOver
         }
         // (The wait runs from the first measure: before it the scene has no size to wait on.)
         if guess, r.size != .zero, hingeWaitTask == nil {
@@ -197,6 +242,13 @@ final class Posture: ObservableObject {
                                   deck: CGRect(x: 0, y: size.height - deck, width: size.width, height: deck))
             }
             let deck = min(460, max(380, size.width * 0.37)).rounded()
+            return FoldHalves(mac: CGRect(x: 0, y: 0, width: size.width - deck - band, height: size.height),
+                              deck: CGRect(x: size.width - deck, y: 0, width: deck, height: size.height))
+        }
+        // A regular iPhone on its side: the deck a narrow column on the right, the Mac the rest.
+        if phoneOnSide, size.width > 0, size.height > 0 {
+            let band: CGFloat = 10
+            let deck = min(348, max(330, size.width * 0.43)).rounded()
             return FoldHalves(mac: CGRect(x: 0, y: 0, width: size.width - deck - band, height: size.height),
                               deck: CGRect(x: size.width - deck, y: 0, width: deck, height: size.height))
         }

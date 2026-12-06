@@ -372,6 +372,9 @@ struct WatchHeaderBar: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject var watcher: Watcher
     var twoRows = false
+    /// Two rows with the second put away (a regular iPhone on its side, the keyboard up: the
+    /// column over the keyboard has room for one).
+    var secondRowHidden = false
     /// Pan | Scroll among the clusters (a folded Duo's overlay header: its deck has no key row).
     var dragSwitch = false
     /// The window's name alone: the Duo cover's buttons are in its vertical bar.
@@ -416,9 +419,11 @@ struct WatchHeaderBar: View {
                     ResponseGap(watcher: watcher, minLength: 8)
                     done
                 }
-                HStack(spacing: 10) {
-                    clusters()
-                    Spacer(minLength: 0)
+                if !secondRowHidden {
+                    HStack(spacing: 6) {
+                        clusters()
+                        Spacer(minLength: 0)
+                    }
                 }
             }
         } else if let middle {

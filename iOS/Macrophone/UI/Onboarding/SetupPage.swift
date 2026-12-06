@@ -14,6 +14,10 @@ struct SetupPage<Hero: View, Content: View, Buttons: View>: View {
     var hero: Hero
     var content: Content
     var buttons: Buttons
+    /// An iPhone on its side (Dec 5 2026): a page about 300 pt tall. Everything a size smaller
+    /// and closer, so the page's point (the camera, the link, the button) is on screen at once.
+    @Environment(\.verticalSizeClass) private var vertical
+    private var short: Bool { vertical == .compact }
 
     init(title: String, message: String? = nil, compact: Bool = false,
          @ViewBuilder hero: () -> Hero, @ViewBuilder content: () -> Content = { EmptyView() },
@@ -30,24 +34,24 @@ struct SetupPage<Hero: View, Content: View, Buttons: View>: View {
         ScrollView {
             VStack(spacing: 0) {
                 hero
-                    .padding(.top, compact ? 8 : 28)
-                    .padding(.bottom, compact ? 14 : 24)
+                    .padding(.top, short ? 0 : compact ? 8 : 28)
+                    .padding(.bottom, short ? 6 : compact ? 14 : 24)
                 Text(title)
-                    .font(compact ? .title.bold() : .largeTitle.bold())
+                    .font(short ? .title2.bold() : compact ? .title.bold() : .largeTitle.bold())
                     .foregroundStyle(Ink.ink)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 if let message {
                     Text(message)
-                        .font(compact ? .callout : .body)
+                        .font(short ? .subheadline : compact ? .callout : .body)
                         .foregroundStyle(Ink.secondary)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 12)
+                        .padding(.top, short ? 6 : 12)
                 }
                 content
-                    .padding(.top, compact ? 18 : 28)
+                    .padding(.top, short ? 10 : compact ? 18 : 28)
             }
             .padding(.horizontal, 32)
             .padding(.bottom, 24)
@@ -71,13 +75,15 @@ struct SetupSymbol<S: ShapeStyle>: View {
     var style: S
     var compact = false
     var rendering: SymbolRenderingMode = .hierarchical
+    @Environment(\.verticalSizeClass) private var vertical
 
     var body: some View {
+        let short = vertical == .compact
         Image(systemName: name)
-            .font(.system(size: compact ? 60 : 84, weight: .regular))
+            .font(.system(size: short ? 40 : compact ? 60 : 84, weight: .regular))
             .symbolRenderingMode(rendering)
             .foregroundStyle(style)
-            .frame(height: compact ? 76 : 108)
+            .frame(height: short ? 50 : compact ? 76 : 108)
             .accessibilityHidden(true)
     }
 }

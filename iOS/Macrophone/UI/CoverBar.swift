@@ -100,7 +100,14 @@ extension View {
             toolbarBackgroundVisibility(.hidden, for: .navigationBar)
                 .toolbarVerticalCompressionBehavior(.prefersToolbarItems)
                 .containerBackground(.clear, for: .navigation)
-        } else { self }
+        } else if #available(iOS 18.0, *) {
+            // An iPad, and a regular iPhone on its side (Dec 5 2026): the same clear stack on
+            // the systems before the Duo's — it drew its own white page over the wallpaper.
+            toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+                .containerBackground(.clear, for: .navigation)
+        } else {
+            toolbarBackground(.hidden, for: .navigationBar)
+        }
     }
 }
 

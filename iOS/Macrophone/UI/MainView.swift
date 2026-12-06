@@ -221,7 +221,7 @@ struct MainView: View {
     /// are the inner screen's — on its side the Mac's page and the deck beside it, upright the Mac
     /// above the deck — split where an iPad wants it (`Posture.halves`), and with a window in hand
     /// the deck's own header holds every button either way up (no system bar, no status bar).
-    var padInner: Bool { Device.isPad && posture.pose.isInner }
+    var padInner: Bool { (Device.isPad || posture.phoneOnSide) && posture.pose.isInner }
 
     /// The laptop's picture under the screen's top edge (the status bar hidden) or under the status
     /// bar: how far it sits down and in. At the top edge the screen's rounded corners (55 pt) would
@@ -418,7 +418,7 @@ struct MainView: View {
                             }
                             .animation(.easeInOut(duration: 0.25), value: desktopTrouble)
                             .animation(.easeInOut(duration: 0.25), value: showsDesktopWindow)
-                            Color.clear.frame(height: compact ? 8 : 14)
+                            Color.clear.frame(height: sidePhone ? 0 : compact ? 8 : 14)
                             dockArea
                         }
                         // Hidden, it keeps the height it had while it showed: the room changing
@@ -541,7 +541,7 @@ struct MainView: View {
                             if watching { pageButton(.keyboard).frame(maxWidth: .infinity) }
                             if posture.pose.isInner {
                                 // The inner screen's one mic sits here at rest (`innerMic`).
-                                micSlot(size: 92, inHand: false)
+                                micSlot(size: sidePhone ? 60 : 92, inHand: false)
                             } else {
                                 micButton(size: watching ? 64 : 92)
                             }
@@ -660,7 +660,9 @@ struct MainView: View {
     }
 
     /// The inner screen upright (the laptop, flat upright): the cover's view under the window.
-    var tightInner: Bool { posture.pose.isInner && posture.pose.foldAcross }
+    var tightInner: Bool { posture.pose.isInner && (posture.pose.foldAcross || posture.phoneOnSide) }
+    /// A regular iPhone on its side: the cover's view is a short column (about 380 pt of height).
+    var sidePhone: Bool { posture.phoneOnSide }
 
     /// Every iPhone but the Duo (its cover and inner screen have layouts of their own).
     var regularPhone: Bool { !barUsed && !posture.pose.isInner }
@@ -860,8 +862,9 @@ struct MainView: View {
                 }
             }
         } else {
-            // The upper group: the Mac and the app's own pages.
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            // The upper group: the Mac and the app's own pages. (A regular iPhone on its side:
+            // over the Mac's page, so the short column beside it has the bar's height too.)
+            ToolbarItemGroup(placement: sidePhone ? .topBarLeading : .topBarTrailing) {
                 Group {
                     CoverMacItem()
                     Button { model.sheet = .history } label: { Label("History", systemImage: "clock.arrow.circlepath") }
@@ -982,7 +985,7 @@ struct MainView: View {
     /// under the Thread while the mic is open — in the Thread's 56 pt the crests ran through it
     /// (Oct 31 2026). The room comes from the transcript above; the mic never moves.
     var timerLine: CGFloat { compact && isRecording ? 24 : 0 }
-    var filamentSlot: CGFloat { compact ? 56 + timerLine : 84 }
+    var filamentSlot: CGFloat { sidePhone ? 26 + timerLine : compact ? 56 + timerLine : 84 }
 
     /// The Thread takes a finger at rest (Delight, Nov 8 2026): plucked, it rings like a string.
     /// Never while the mic is open or the words are on their way, never over a window.
@@ -1091,7 +1094,7 @@ struct MainView: View {
                     SendToDock(current: model.selection.target)
                     DockOptions(settings: model.settings)
                         .padding(.horizontal, Space.margin)
-                        .padding(.top, 8)
+                        .padding(.top, sidePhone ? 4 : 8)
                 }
             } else if barUsed || posture.pose.isInner {
                 QuickControls(settings: model.settings, compact: true, layout: .tiles(maxRows: 3), glow: skyGlow, cover: true)
@@ -1099,7 +1102,7 @@ struct MainView: View {
                 QuickControls(settings: model.settings, compact: compact, glow: skyGlow)
             }
         }
-        .padding(.bottom, compact ? 10 : 18)
+        .padding(.bottom, sidePhone ? 0 : compact ? 10 : 18)
     }
 
     var statusSlot: some View {

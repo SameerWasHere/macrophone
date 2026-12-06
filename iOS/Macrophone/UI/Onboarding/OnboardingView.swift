@@ -38,6 +38,7 @@ struct OnboardingView: View {
     @State private var compact = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.verticalSizeClass) private var vertical
 
     private var step: OnboardingStep { OnboardingStep(stored: shownRaw ?? stepRaw) }
 
@@ -117,7 +118,7 @@ struct OnboardingView: View {
         SetupPage(title: "Steer your Mac from here",
                   message: "Watch Claude Code or any app working on your Mac, tap to click, and say your next prompt.",
                   compact: compact) {
-            DemoVignette().scaleEffect(compact ? 0.82 : 1).frame(height: compact ? 172 : 210)
+            DemoVignette().scaleEffect(vertical == .compact ? 0.56 : compact ? 0.82 : 1).frame(height: vertical == .compact ? 118 : compact ? 172 : 210)
         } buttons: {
             SetupButton("Get Started") { advance() }
         }
@@ -273,6 +274,8 @@ private struct OnboardingTest: View {
     @State private var holding = false
     @State private var startedByPress = false
     @State private var stopOnRelease = false
+    /// An iPhone on its side: the words' slot and the Thread give up height so the mic is on screen.
+    @Environment(\.verticalSizeClass) private var vertical
 
     private var recording: Bool { recorder.phase == .recording || recorder.phase == .starting }
     private var worked: Bool {
@@ -291,10 +294,11 @@ private struct OnboardingTest: View {
                   compact: compact) {
             EmptyView()
         } content: {
-            VStack(spacing: compact ? 12 : 18) {
+            let short = vertical == .compact
+            VStack(spacing: short ? 4 : compact ? 12 : 18) {
                 // The live words in a set slot; what landed grows the slot rather than being cut
                 // off at a large text size (the page scrolls).
-                let slot: CGFloat = compact ? 88 : 110
+                let slot: CGFloat = short ? 40 : compact ? 88 : 110
                 if recording || model.processing || recorder.phase == .finishing {
                     LiveWords(words: recorder.words, listening: recording)
                         .frame(height: slot)
@@ -310,7 +314,7 @@ private struct OnboardingTest: View {
                     Color.clear.frame(height: slot)
                 }
                 let mode: FilamentMode = recording ? .live : (worked ? .delivered : (model.processing ? .sending : .ready))
-                Filament(mode: mode, meter: recorder.meter, height: compact ? 80 : 100)
+                Filament(mode: mode, meter: recorder.meter, height: short ? 36 : compact ? 80 : 100)
                 MicButton(recording: recording, finishing: recorder.phase == .finishing, mode: mode, meter: recorder.meter,
                           onDown: {
                               if recording { stopOnRelease = true; startedByPress = false }

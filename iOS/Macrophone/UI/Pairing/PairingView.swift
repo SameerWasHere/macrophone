@@ -78,6 +78,8 @@ struct PairingPanel: View {
     @State private var lookingLong = false
     @FocusState private var nameFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// An iPhone on its side: a shorter camera, so it's on screen with its title.
+    @Environment(\.verticalSizeClass) private var vertical
 
     var body: some View {
         Group {
@@ -115,7 +117,7 @@ struct PairingPanel: View {
                     guard let invite = PairingInvite(string: code) else { return }
                     Task { await model.pair(invite) }
                 }
-                .frame(height: compact ? 250 : 300)
+                .frame(height: vertical == .compact ? (UIScreen.main.bounds.height < 390 ? 100 : 150) : compact ? 250 : 300)
                 networkNote
                 if !model.localNetworkDenied { macAppNote }
             }
