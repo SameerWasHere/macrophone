@@ -92,7 +92,7 @@ import UIKit
 ///                                            undo (the chip's Undo), shake (the phone shaken: Undo Paste into ‹App›?)
 /// MACROPHONE_UNDO_LIFE=<s>                   how long after a landing Undo is offered (the chip's life; 28 s otherwise)
 /// MACROPHONE_VIDEO=0                       a phone from before video: the Mac sends pictures (to compare the two)
-/// MACROPHONE_PAD_DEMO=1                      the trackpad lights its dots as under a finger mid-sweep (pictures)
+/// MACROPHONE_PAD_DEMO=1|scroll               the trackpad plays its dots: a finger sweeping, a double-click, a fold's wave (scroll: two fingers scrolling)
 /// MACROPHONE_FRAME=375x667                   the mic screen in a smaller phone's frame (an SE: compact < 700pt) on this simulator
 ///                                            — or the Duo's inner screen (951x669 on its side, 669x951 upright), drawn to
 ///                                            scale on a smaller one with its bars stood in for (`frameInsets`)

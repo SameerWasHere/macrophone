@@ -429,6 +429,11 @@ final class MicLightView: UIView {
     private let bloom = CAGradientLayer()    // the wide soft light behind the disc
     private let rim = CAGradientLayer()      // the lit edge just outside the disc
     private let level = CAShapeLayer()       // the thin ring that breathes with the voice
+    /// Rings of dots round the button (Dec 7 2026, the trackpad's dots' family): the voice runs
+    /// out through them — each ring swells with the level a moment after the one inside it, so
+    /// speech reads as waves leaving the mic. Tiny and close in while it's quiet.
+    private let motes = CAShapeLayer()
+    private var heard: [Double] = []
     private var driver = VoiceDriver()
     private var live = false
     private var link: CADisplayLink?
@@ -467,7 +472,10 @@ final class MicLightView: UIView {
         level.lineWidth = 1.5
         level.opacity = 0
         layer.addSublayer(level)
-        for l in [bloom, rim, level] as [CALayer] {
+        motes.fillColor = light.withAlphaComponent(0.9).cgColor
+        motes.opacity = 0
+        layer.insertSublayer(motes, at: 0)
+        for l in [bloom, rim, level, motes] as [CALayer] {
             let none = NSNull()
             l.actions = ["position": none, "bounds": none, "path": none, "opacity": none, "hidden": none,
                          "colors": none, "transform": none, "frame": none]
@@ -500,6 +508,7 @@ final class MicLightView: UIView {
         bloom.bounds = CGRect(x: 0, y: 0, width: disc * 2.2, height: disc * 2.2); bloom.position = c
         rim.bounds = CGRect(x: 0, y: 0, width: disc * 1.5, height: disc * 1.5); rim.position = c
         let r = disc / 2 + 6
+        motes.frame = bounds
         level.bounds = CGRect(x: 0, y: 0, width: r * 2, height: r * 2); level.position = c
         level.path = UIBezierPath(ovalIn: CGRect(x: 0.75, y: 0.75, width: r * 2 - 1.5, height: r * 2 - 1.5)).cgPath
         CATransaction.commit()
@@ -516,11 +525,11 @@ final class MicLightView: UIView {
             driver = VoiceDriver()
             lastTick = t
             liveSince = t
-            for l in [bloom, rim, level] as [CALayer] { l.removeAllAnimations() }
+            for l in [bloom, rim, level, motes] as [CALayer] { l.removeAllAnimations() }
             if reduceMotion {
                 // No display link under Reduce Motion: the light fades up once and holds.
                 CATransaction.begin()
-                for l in [bloom, rim, level] as [CALayer] {
+                for l in [bloom, rim, level, motes] as [CALayer] {
                     let a = CABasicAnimation(keyPath: "opacity")
                     a.fromValue = 0
                     a.duration = 0.25
@@ -542,7 +551,7 @@ final class MicLightView: UIView {
             // The mic closed: the light goes out from where it is.
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            for l in [bloom, rim, level] as [CALayer] {
+            for l in [bloom, rim, level, motes] as [CALayer] {
                 let a = CABasicAnimation(keyPath: "opacity")
                 a.fromValue = l.presentation()?.opacity ?? l.opacity
                 a.toValue = 0
@@ -669,6 +678,37 @@ final class MicLightView: UIView {
         level.opacity = Float(min(1, (0.4 + 0.55 * L + 0.2 * driver.flash) * strong))
         let s = CGFloat(1 + 0.11 * L + 0.03 * driver.flash)
         level.transform = CATransform3DMakeScale(s, s, 1)
+        heard.append(L)
+        if heard.count > 40 { heard.removeFirst(heard.count - 40) }
+        motes.opacity = Float(min(1, strong))
+        motes.path = motePath()
         CATransaction.commit()
+    }
+
+    /// The dots: rings 11 pt apart from just outside the level ring to the light's edge, each
+    /// ring's dots as large as the voice was when it left the button (the outermost a third of a
+    /// second ago), smaller the further out.
+    private func motePath() -> CGPath {
+        let path = CGMutablePath()
+        let c = CGPoint(x: bounds.midX, y: bounds.midY)
+        let inner = disc / 2 + 15, outer = min(bounds.width / 2 - 3, disc * 1.2), gap: CGFloat = 11
+        guard outer > inner, !heard.isEmpty else { return path }
+        var radius = inner, ring = 0
+        while radius <= outer {
+            let far = (radius - inner) / (outer - inner)
+            let v = heard[max(0, heard.count - 1 - Int(far * 20))]
+            let r = (0.5 + 2.1 * CGFloat(v)) * (1 - far * 0.7)
+            if r > 0.42 {
+                let n = max(8, Int((2 * .pi * radius / gap).rounded()))
+                let turn = ring.isMultiple(of: 2) ? 0 : CGFloat.pi / CGFloat(n)
+                for i in 0..<n {
+                    let a = CGFloat(i) / CGFloat(n) * 2 * .pi + turn
+                    path.addEllipse(in: CGRect(x: c.x + cos(a) * radius - r, y: c.y + sin(a) * radius - r, width: r * 2, height: r * 2))
+                }
+            }
+            radius += gap
+            ring += 1
+        }
+        return path
     }
 }

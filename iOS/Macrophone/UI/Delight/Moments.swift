@@ -106,6 +106,9 @@ struct PairingCelebration: ViewModifier {
                             .opacity(go ? 0 : 0.5)
                             .animation(.easeOut(duration: 1.4).delay(0.2), value: go)
                     } else {
+                        // A ring of dots runs out through the page behind it all (Dec 7 2026).
+                        DotRing(ring: go ? 1 : 0)
+                            .frame(width: 760, height: 760)
                         // The ring.
                         MacOSLook.intelligenceAngular
                             .mask(Circle().strokeBorder(lineWidth: 3))
