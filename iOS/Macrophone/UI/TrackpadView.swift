@@ -175,72 +175,162 @@ final class TrackpadTouchView: UIView {
     private var link: CADisplayLink?
     private var momentum: ScrollMomentum?
     private var lastTick: CFTimeInterval = 0
-    /// A soft light under each finger (the carousel fixes, Oct 19 2026): the plate answers the
-    /// touch, so the trackpad feels alive — it follows the finger and fades as it lifts.
-    private var glows: [ObjectIdentifier: CALayer] = [:]
+    /// The plate's dots (Dec 7 2026, Sameer: "this cool little dot grid animation pattern as people
+    /// are touching the trackpad"): a grid of dots the plate hides until a finger is on it. Around
+    /// each finger they light and swell, a tail of them fades where the finger has been, and a
+    /// lift sends a ring of them outward. Two grids of the same dots, small and large, each seen
+    /// only through a soft light that follows the finger (wide for the small, tight for the
+    /// large) — all Core Animation, nothing drawn per frame. (Before: one blue glow per finger.)
+    private let dots = CAShapeLayer(), bigDots = CAShapeLayer()
+    private let dotLight = CALayer(), bigLight = CALayer()
+    private var dotsSize = CGSize.zero
+    private struct Glow { let wide: CALayer, tight: CALayer; var trail: CGPoint }
+    private var glows: [ObjectIdentifier: Glow] = [:]
+    static let dotGap: CGFloat = 13
+    private var demoing = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
         backgroundColor = .clear
+        dots.mask = dotLight
+        bigDots.mask = bigLight
+        layer.addSublayer(dots)
+        layer.addSublayer(bigDots)
+        tintDots()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (v: TrackpadTouchView, _) in v.tintDots() }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     private func point(_ t: UITouch) -> CGPoint { t.location(in: self) }
 
-    // MARK: The finger's light
+    // MARK: The dots under the finger
 
-    private func glowBegan(_ t: UITouch) {
-        let r: CGFloat = 56
+    private func tintDots() {
+        let ink = UIColor.label.resolvedColor(with: traitCollection)
+        dots.fillColor = ink.withAlphaComponent(0.5).cgColor
+        bigDots.fillColor = ink.withAlphaComponent(0.85).cgColor
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.size != dotsSize else { return }
+        dotsSize = bounds.size
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for l in [dots, bigDots, dotLight, bigLight] { l.frame = bounds }
+        dots.path = dotPath(radius: 0.9)
+        bigDots.path = dotPath(radius: 2.1)
+        CATransaction.commit()
+        #if DEBUG
+        if !demoing, ProcessInfo.processInfo.environment["MACROPHONE_PAD_DEMO"] != nil { demoing = true; demoDots() }
+        #endif
+    }
+
+    /// The grid, centred on the plate so its edges are even.
+    private func dotPath(radius r: CGFloat) -> CGPath {
+        let gap = Self.dotGap, path = CGMutablePath()
+        let cols = Int(bounds.width / gap), rows = Int(bounds.height / gap)
+        let x0 = (bounds.width - CGFloat(cols - 1) * gap) / 2, y0 = (bounds.height - CGFloat(rows - 1) * gap) / 2
+        for row in 0..<max(rows, 0) {
+            for col in 0..<max(cols, 0) {
+                path.addEllipse(in: CGRect(x: x0 + CGFloat(col) * gap - r, y: y0 + CGFloat(row) * gap - r, width: r * 2, height: r * 2))
+            }
+        }
+        return path
+    }
+
+    /// A round light for a grid's mask: full in the middle, gone at the rim.
+    private func light(radius r: CGFloat, at p: CGPoint, strength: CGFloat = 1) -> CAGradientLayer {
         let g = CAGradientLayer()
         g.type = .radial
-        g.colors = [UIColor(Light.cyan).withAlphaComponent(0.30).cgColor, UIColor(Light.cyan).withAlphaComponent(0.10).cgColor, UIColor.clear.cgColor]
+        g.colors = [strength, strength * 0.5, 0].map { UIColor.black.withAlphaComponent($0).cgColor }
         g.locations = [0, 0.45, 1]
         g.startPoint = CGPoint(x: 0.5, y: 0.5)
         g.endPoint = CGPoint(x: 1, y: 1)
         g.bounds = CGRect(x: 0, y: 0, width: r * 2, height: r * 2)
-        g.cornerRadius = r
-        g.position = point(t)
-        layer.addSublayer(g)
-        glows[ObjectIdentifier(t)] = g
-        guard !UIAccessibility.isReduceMotionEnabled else { return }
-        let grow = CABasicAnimation(keyPath: "transform.scale")
-        grow.fromValue = 0.55
-        grow.toValue = 1
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0
-        fade.toValue = 1
-        let group = CAAnimationGroup()
-        group.animations = [grow, fade]
-        group.duration = 0.14
-        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        g.add(group, forKey: "in")
+        g.position = p
+        return g
     }
 
-    private func glowMoved(_ t: UITouch) {
-        guard let g = glows[ObjectIdentifier(t)] else { return }
+    private func fade(_ l: CALayer, from: Float, to: Float, scale: (CGFloat, CGFloat)? = nil, over d: CFTimeInterval, remove: Bool = false) {
+        let o = CABasicAnimation(keyPath: "opacity")
+        o.fromValue = from
+        o.toValue = to
+        var all: [CAAnimation] = [o]
+        if let scale, !UIAccessibility.isReduceMotionEnabled {
+            let s = CABasicAnimation(keyPath: "transform.scale")
+            s.fromValue = scale.0
+            s.toValue = scale.1
+            all.append(s)
+        }
+        let group = CAAnimationGroup()
+        group.animations = all
+        group.duration = d
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        l.opacity = to
+        l.add(group, forKey: "fade")
+        if remove { DispatchQueue.main.asyncAfter(deadline: .now() + d + 0.02) { l.removeFromSuperlayer() } }
+    }
+
+    private func glowBegan(_ t: UITouch) { glowBegan(ObjectIdentifier(t), at: point(t)) }
+
+    private func glowBegan(_ id: ObjectIdentifier, at p: CGPoint) {
+        let wide = light(radius: 96, at: p), tight = light(radius: 46, at: p)
+        dotLight.addSublayer(wide)
+        bigLight.addSublayer(tight)
+        glows[id] = Glow(wide: wide, tight: tight, trail: p)
+        fade(wide, from: 0, to: 1, scale: (0.3, 1), over: 0.22)
+        fade(tight, from: 0, to: 1, scale: (0.3, 1), over: 0.22)
+    }
+
+    private func glowMoved(_ t: UITouch) { glowMoved(ObjectIdentifier(t), to: point(t)) }
+
+    private func glowMoved(_ id: ObjectIdentifier, to p: CGPoint) {
+        guard var g = glows[id] else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        g.position = point(t)
+        g.wide.position = p
+        g.tight.position = p
         CATransaction.commit()
+        // The tail: a dimmer light left behind every so often, fading where it was dropped.
+        if hypot(p.x - g.trail.x, p.y - g.trail.y) > 18 {
+            let ember = light(radius: 58, at: g.trail, strength: 0.9)
+            dotLight.addSublayer(ember)
+            fade(ember, from: 1, to: 0, over: 0.8, remove: true)
+            g.trail = p
+            glows[id] = g
+        }
     }
 
-    private func glowEnded(_ t: UITouch) {
-        guard let g = glows.removeValue(forKey: ObjectIdentifier(t)) else { return }
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 1
-        fade.toValue = 0
-        let grow = CABasicAnimation(keyPath: "transform.scale")
-        grow.fromValue = 1
-        grow.toValue = UIAccessibility.isReduceMotionEnabled ? 1 : 1.35
-        let group = CAAnimationGroup()
-        group.animations = [fade, grow]
-        group.duration = 0.32
-        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        g.opacity = 0
-        g.add(group, forKey: "out")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) { g.removeFromSuperlayer() }
+    private func glowEnded(_ t: UITouch) { glowEnded(ObjectIdentifier(t)) }
+
+    /// The lift: the light spreads out through the dots and goes.
+    private func glowEnded(_ id: ObjectIdentifier) {
+        guard let g = glows.removeValue(forKey: id) else { return }
+        fade(g.wide, from: 1, to: 0, scale: (1, 1.7), over: 0.45, remove: true)
+        fade(g.tight, from: 1, to: 0, scale: (1, 1.5), over: 0.3, remove: true)
+    }
+
+    /// `MACROPHONE_PAD_DEMO`: a finger that lands, sweeps and lifts, over and over (pictures of
+    /// the dots, where nothing can touch the plate).
+    private func demoDots() {
+        final class Fake {}
+        let fake = Fake(), id = ObjectIdentifier(fake)
+        objc_setAssociatedObject(self, "demo", fake, .OBJC_ASSOCIATION_RETAIN)
+        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let w = self.bounds.width, h = self.bounds.height
+            self.glowBegan(id, at: CGPoint(x: w * 0.25, y: h * 0.7))
+            for i in 1...40 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5 + Double(i) * 0.016) { [weak self] in
+                    let f = CGFloat(i) / 40
+                    self?.glowMoved(id, to: CGPoint(x: w * (0.25 + 0.45 * f), y: h * (0.7 - 0.35 * f)))
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.glowEnded(id) }
+        }
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
