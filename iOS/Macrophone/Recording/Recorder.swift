@@ -76,10 +76,49 @@ final class MicHardware: @unchecked Sendable {
     private var configured = false
     private var tapInstalled = false
 
+    /// The session is kept the mic's between recordings while the app is in front (`hold`).
+    private var wantsHold = false
+    /// This recording's activation stopped another app's sound: letting go brings it back.
+    private var tookOthers = false
+
     /// Ahead of the tap: the session's category, once. (Not the input node: touched before the
     /// session is active it keeps a zero format, and the mic then can't open — seen on the simulator.)
-    func ready() {
-        queue.async { try? self.configure() }
+    ///
+    /// `hold` (Dec 8 2026, Sameer: "solve the underlying latency issue"): the session is made
+    /// active now too. On his phone that activation was 350–390 ms of every tap — the whole of
+    /// "the first few words … don't get captured" — and the engine's own start 11–24 ms. Nothing
+    /// listens: the mic isn't read until the engine starts (no orange dot). Never over another
+    /// app's sound (it would stop when the app opened, not at the tap) nor with Bluetooth audio
+    /// connected (headphones would drop to their call mode): then the session opens at the tap,
+    /// as before.
+    func ready(hold: Bool = false, note: (@Sendable (String) -> Void)? = nil) {
+        queue.async {
+            self.wantsHold = hold
+            guard hold, !self.engine.isRunning else { try? self.configure(); return }
+            let session = AVAudioSession.sharedInstance()
+            let bluetooth = session.currentRoute.outputs.contains {
+                [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType)
+            }
+            guard !session.isOtherAudioPlaying, !bluetooth else { try? self.configure(); return }
+            let t0 = Date()
+            do {
+                try self.configure()
+                try session.setActive(true, options: .notifyOthersOnDeactivation)
+                let ms = Int(Date().timeIntervalSince(t0) * 1000)
+                if ms > 20 { note?("mic's session ready ahead in \(ms) ms") }
+            } catch {
+                note?("mic's session couldn't be readied ahead")
+            }
+        }
+    }
+
+    /// The app left the screen: the session is let go (unless a recording still has it).
+    func rest() {
+        queue.async {
+            self.wantsHold = false
+            guard !self.engine.isRunning, AVAudioSession.sharedInstance().category == .record else { return }
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     private func configure() throws {
@@ -102,6 +141,7 @@ final class MicHardware: @unchecked Sendable {
 
     private func openNow(_ feed: AudioFeed) throws -> (session: Int, engine: Int) {
         let t0 = Date()
+        tookOthers = AVAudioSession.sharedInstance().isOtherAudioPlaying
         do {
             try configure()
             try AVAudioSession.sharedInstance().setActive(true, options: .notifyOthersOnDeactivation)
@@ -135,6 +175,8 @@ final class MicHardware: @unchecked Sendable {
                 self.engine.inputNode.removeTap(onBus: 0)
                 self.tapInstalled = false
             }
+            // Held for the next tap — unless this one stopped someone's music, which comes back.
+            if self.wantsHold, !self.tookOthers { return }
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
@@ -635,13 +677,27 @@ final class Recorder: ObservableObject {
         return "first words \(Int(first.timeIntervalSince(openedAt) * 1000)) ms after the tap, \(wordUpdates) updates, median gap \(median) ms"
     }
 
+    /// The app is in front: the mic's session is kept ready between recordings (`MicHardware.ready`).
+    var micAhead = false
+    /// The Mac's sound is playing here (or about to): the session is its, not held for the mic.
+    var soundWanted: (() -> Bool)?
+
+    /// The app left the screen: nothing of the mic's is held.
+    func rest() {
+        micAhead = false
+        hardware.rest()
+    }
+
     /// Ahead of the next recording: the audio session's category and input unit, and the newer
     /// engine's analyzer with the model loaded (fetching the model when it isn't on the phone).
     /// At launch, when the app comes back, and after every recording.
     func ready(language: String, contextualStrings: [String]) {
         guard Self.audioFile == nil else { return }
         // Nothing touches the hardware before he has allowed the mic (no prompt from here).
-        if Self.micStatus == .granted { hardware.ready() }
+        if Self.micStatus == .granted {
+            let log = self.log
+            hardware.ready(hold: micAhead && !(soundWanted?() ?? false)) { m in Task { @MainActor in log?.add(m) } }
+        }
         guard #available(iOS 26.0, *), !Self.micOnly else { return }
         let log = self.log
         let hints = Array(contextualStrings.prefix(DictionaryPass.maxTerms))

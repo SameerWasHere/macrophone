@@ -89,6 +89,9 @@ final class MacAudioPlayer: ObservableObject {
         update()
     }
 
+    /// The Mac's sound has the audio session, or takes it back once the mic closes.
+    var wantsSession: Bool { isOn && watching && foreground && (client?.macCanPlaySound ?? false) }
+
     /// The mic is about to open: stop now, before the recorder takes the session.
     func micOpening() {
         micClosed?.cancel()

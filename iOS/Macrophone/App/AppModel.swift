@@ -643,6 +643,8 @@ final class AppModel: ObservableObject {
             connectedWhenLeft = false
             if !sceneActive { beginSettling() }
             sceneActive = true
+            recorder.micAhead = true
+            recorder.soundWanted = { [weak self] in self?.macAudio.wantsSession ?? false }
             endBackgroundTask()
             refreshAvailability()
             if networkExplained || isPaired { client.start() }
@@ -657,6 +659,7 @@ final class AppModel: ObservableObject {
                 if connectedWhenLeft { holdLooks() }
             }
             sceneActive = false
+            recorder.rest()
             watcher.pause(.leftScreen)
             enterBackground()
         default:
