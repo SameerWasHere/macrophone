@@ -77,7 +77,7 @@ struct MicButton: View {
         ZStack {
             MicLight(live: recording, meter: meter, opened: opened, landed: landed, size: size,
                      reduceMotion: reduceMotion, highContrast: highContrast)
-                .frame(width: size * 2.4, height: size * 2.4)
+                .frame(width: size * 4, height: size * 4)
                 .allowsHitTesting(false)
             MicFace(recording: recording, disabled: disabled, pressed: pressed, size: size,
                     ringColor: ringColor, ringOpacity: ringOpacity,
@@ -434,6 +434,7 @@ final class MicLightView: UIView {
     /// speech reads as waves leaving the mic. Tiny and close in while it's quiet.
     private let motes = CAShapeLayer()
     private var heard: [Double] = []
+    private var moteReach: Double = 0
     private var driver = VoiceDriver()
     private var live = false
     private var link: CADisplayLink?
@@ -679,31 +680,42 @@ final class MicLightView: UIView {
         let s = CGFloat(1 + 0.11 * L + 0.03 * driver.flash)
         level.transform = CATransform3DMakeScale(s, s, 1)
         heard.append(L)
-        if heard.count > 40 { heard.removeFirst(heard.count - 40) }
+        if heard.count > 64 { heard.removeFirst(heard.count - 64) }
+        // How far out the dots reach: as far as the voice has lately been loud (up at once, back slowly).
+        moteReach = max(L, moteReach - dt * 0.55)
         motes.opacity = Float(min(1, strong))
-        motes.path = motePath()
+        motes.path = motePath(now: now)
         CATransaction.commit()
     }
 
-    /// The dots: rings 11 pt apart from just outside the level ring to the light's edge, each
-    /// ring's dots as large as the voice was when it left the button (the outermost a third of a
-    /// second ago), smaller the further out.
-    private func motePath() -> CGPath {
+    /// The dots: rings 11 pt apart from just outside the level ring to nearly two discs out
+    /// (Dec 8 2026, Sameer: "a little bit more dynamicness … span out even further, so it takes
+    /// up more space"; it was 1.2 discs). Each ring's dots are as large as the voice was when it
+    /// left the button (the outermost half a second ago) and ride out a little on it; a loud
+    /// voice reaches the edge, a quiet one stays close in; and a slow shimmer turns round the
+    /// rings so they're never a still pattern.
+    private func motePath(now: CFTimeInterval) -> CGPath {
         let path = CGMutablePath()
         let c = CGPoint(x: bounds.midX, y: bounds.midY)
-        let inner = disc / 2 + 15, outer = min(bounds.width / 2 - 3, disc * 1.2), gap: CGFloat = 11
+        let inner = disc / 2 + 15, outer = min(bounds.width / 2 - 4, disc * 1.9), gap: CGFloat = 11
         guard outer > inner, !heard.isEmpty else { return path }
+        // Quiet: a third of the way out. Loud: all of it.
+        let reach = 0.4 + 0.6 * CGFloat(min(1, moteReach * 1.7))
         var radius = inner, ring = 0
         while radius <= outer {
             let far = (radius - inner) / (outer - inner)
-            let v = heard[max(0, heard.count - 1 - Int(far * 20))]
-            let r = (0.5 + 2.1 * CGFloat(v)) * (1 - far * 0.7)
-            if r > 0.42 {
+            let v = CGFloat(min(1, heard[max(0, heard.count - 1 - Int(far * 32))] * 1.25))
+            let fade = max(0, 1 - far / reach)
+            let size = (0.5 + 2.9 * v) * (0.25 + 0.75 * fade) * (fade > 0 ? 1 : 0)
+            if size > 0.42 {
+                let out = radius + 7 * v
                 let n = max(8, Int((2 * .pi * radius / gap).rounded()))
                 let turn = ring.isMultiple(of: 2) ? 0 : CGFloat.pi / CGFloat(n)
+                let spin = reduceMotion ? 0 : CGFloat(now) * (ring.isMultiple(of: 2) ? 1.1 : -0.8)
                 for i in 0..<n {
                     let a = CGFloat(i) / CGFloat(n) * 2 * .pi + turn
-                    path.addEllipse(in: CGRect(x: c.x + cos(a) * radius - r, y: c.y + sin(a) * radius - r, width: r * 2, height: r * 2))
+                    let r = size * (reduceMotion ? 1 : 0.72 + 0.28 * sin(a * 3 + spin + CGFloat(ring)))
+                    path.addEllipse(in: CGRect(x: c.x + cos(a) * out - r, y: c.y + sin(a) * out - r, width: r * 2, height: r * 2))
                 }
             }
             radius += gap

@@ -2,14 +2,20 @@ import MacrophoneKit
 import SwiftUI
 
 /// The words travel (Delight, Nov 8 2026). As a dictation goes out, its first words lift off the
-/// transcript as a small glass chip and drop along a curve into the Dock icon they're going to —
-/// the way a window goes into the Dock on a Mac — shrinking as they go, two motes of the Thread's
-/// light trailing them. Into a window that's showing, they sink into it instead. When the Mac says
-/// they landed, the icon catches them (`DockCatch`).
+/// transcript and go to the place they're being sent — into the window that's showing, else into
+/// the Dock icon they're going to, the way a window goes into the Dock on a Mac. When the Mac
+/// says they landed, the icon catches them (`DockCatch`).
 ///
-/// Drawn over the mic screen, taking no touch; built only for the 0.6 s of a flight (nothing at
-/// rest). Not under Reduce Motion (the icon glows instead), not in full screen, not where there's
-/// no Dock on screen to fly to (the Duo's inner screen) — the catch then happens on the landing.
+/// Dec 8 2026 (Sameer: "some fun we can have on how the text flies into the window … more of a
+/// cool presentation … still relatively quick, but … a lot nicer"; it was one chip and two motes):
+/// the words go one after another, each its own small glass pill, streaming along the curve
+/// with a tail of dots (the trackpad's dots' family) behind the first; where they land, a ring
+/// and a spray of dots burst, and a window they went into lights round its edge for a moment.
+///
+/// Drawn over the mic screen, taking no touch; built only for the 0.7 s of a flight and the half
+/// second of its landing (nothing at rest). Not under Reduce Motion (the icon glows instead), not
+/// in full screen, not where there's no Dock on screen to fly to (the Duo's inner screen) — the
+/// catch then happens on the landing.
 struct WordFlightLayer: View {
     /// This layout has a Dock or a window the words can be seen going into.
     var allowed: Bool
@@ -22,6 +28,7 @@ struct WordFlightLayer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var flight: Trip?
     @State private var progress: CGFloat = 0
+    @State private var burst: Burst?
 
     struct Trip: Equatable {
         var id: UUID
@@ -30,9 +37,20 @@ struct WordFlightLayer: View {
         var control: CGPoint
         var to: CGPoint
         var endScale: CGFloat
+        /// The words, each on its own, and where each starts along the transcript's line.
+        var parts: [String] { words.split(separator: " ").map(String.init) }
     }
 
-    static let duration = 0.62
+    /// Where a flight ended: the ring and the spray, and the window's edge if it went into one.
+    struct Burst: Equatable {
+        var id: UUID
+        var at: CGPoint
+        var window: CGRect?
+    }
+
+    static let duration = 0.72
+    /// The last word leaves this far into the flight.
+    static let spread: CGFloat = 0.3
 
     var body: some View {
         GeometryReader { g in
@@ -40,17 +58,23 @@ struct WordFlightLayer: View {
                 if let f = flight {
                     let origin = g.frame(in: .global).origin
                     let shift = { (p: CGPoint) in CGPoint(x: p.x - origin.x, y: p.y - origin.y) }
-                    ForEach(0..<2, id: \.self) { i in
-                        Circle()
-                            .fill(MacOSLook.intelligence[(i * 2 + 1) % MacOSLook.intelligence.count])
-                            .frame(width: 7 - CGFloat(i) * 2, height: 7 - CGFloat(i) * 2)
-                            .blur(radius: 1.5)
-                            .modifier(ArcFlight(progress: progress, lag: 0.07 * CGFloat(i + 1), from: shift(f.from),
-                                                control: shift(f.control), to: shift(f.to), endScale: 0.4))
+                    let parts = f.parts
+                    // The tail: dots along the curve behind the first word.
+                    DotTail(progress: progress, from: shift(f.from), control: shift(f.control), to: shift(f.to))
+                        .fill(LinearGradient(colors: MacOSLook.intelligence, startPoint: .leading, endPoint: .trailing))
+                    ForEach(Array(parts.enumerated()), id: \.offset) { i, word in
+                        chip(word)
+                            .modifier(WordArc(progress: progress,
+                                              delay: parts.count > 1 ? Self.spread * CGFloat(i) / CGFloat(parts.count - 1) : 0,
+                                              from: shift(Self.start(of: i, in: parts, round: f.from)),
+                                              control: shift(f.control), to: shift(f.to), endScale: f.endScale))
                     }
-                    chip(f.words)
-                        .modifier(ArcFlight(progress: progress, lag: 0, from: shift(f.from), control: shift(f.control),
-                                            to: shift(f.to), endScale: f.endScale))
+                }
+                if let b = burst {
+                    let origin = g.frame(in: .global).origin
+                    LandingBurst(at: CGPoint(x: b.at.x - origin.x, y: b.at.y - origin.y),
+                                 window: b.window?.offsetBy(dx: -origin.x, dy: -origin.y))
+                        .id(b.id)
                 }
             }
             .frame(width: g.size.width, height: g.size.height)
@@ -67,8 +91,8 @@ struct WordFlightLayer: View {
             .foregroundStyle(Ink.ink)
             .lineLimit(1)
             .fixedSize()
-            .padding(.horizontal, 12)
-            .frame(height: 30)
+            .padding(.horizontal, 9)
+            .frame(height: 26)
             .background {
                 Capsule().fill(.regularMaterial)
                     .overlay {
@@ -78,7 +102,17 @@ struct WordFlightLayer: View {
                             .opacity(0.9)
                     }
             }
-            .shadow(color: Color(red: 0.74, green: 0.51, blue: 0.95).opacity(0.35), radius: 10, y: 2)
+            .shadow(color: Color(red: 0.74, green: 0.51, blue: 0.95).opacity(0.35), radius: 8, y: 2)
+    }
+
+    /// Where a word lifts off: along the transcript's line in reading order, about where it was.
+    static func start(of i: Int, in parts: [String], round from: CGPoint) -> CGPoint {
+        let per: CGFloat = 7.2, gap: CGFloat = 20
+        let widths = parts.map { CGFloat($0.count) * per + gap }
+        let total = widths.reduce(0, +)
+        let before = widths.prefix(i).reduce(0, +)
+        // (Never off the screen's left: the line starts at the margin.)
+        return CGPoint(x: max(from.x - total / 2, 14) + before + widths[i] / 2, y: from.y)
     }
 
     private func start(_ l: Delight.Leaving) {
@@ -107,8 +141,19 @@ struct WordFlightLayer: View {
             } completion: {
                 guard flight?.id == id else { return }
                 flight = nil
+                land(id: id, at: to.point)
                 delight.flightArrived()
             }
+        }
+    }
+
+    /// The landing: a ring and a spray of dots where they went in, gone in half a second.
+    private func land(id: UUID, at p: CGPoint) {
+        var t = Transaction(); t.disablesAnimations = true
+        withTransaction(t) { burst = Burst(id: id, at: p, window: window.flatMap { $0.width > 40 && $0.height > 40 ? $0 : nil }) }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            if burst?.id == id { burst = nil }
         }
     }
 
@@ -130,11 +175,19 @@ struct WordFlightLayer: View {
     }
 }
 
-/// A point along a quadratic curve, with the chip shrinking (mostly at the end, as it drops into
-/// the icon) and fading in its last quarter. `lag` holds a trailing mote a little behind.
-private struct ArcFlight: ViewModifier, Animatable {
+/// A point along a quadratic curve.
+private func arc(_ t: CGFloat, _ from: CGPoint, _ control: CGPoint, _ to: CGPoint) -> CGPoint {
+    let u = 1 - t
+    return CGPoint(x: u * u * from.x + 2 * u * t * control.x + t * t * to.x,
+                   y: u * u * from.y + 2 * u * t * control.y + t * t * to.y)
+}
+
+/// One word along the curve. It leaves `delay` into the flight (so the words go one after
+/// another and land one after another), lifts with a small swell as it goes, shrinks mostly at
+/// the end (as it drops in) and fades in its last fifth.
+private struct WordArc: ViewModifier, Animatable {
     var progress: CGFloat
-    var lag: CGFloat
+    var delay: CGFloat
     var from: CGPoint
     var control: CGPoint
     var to: CGPoint
@@ -146,17 +199,89 @@ private struct ArcFlight: ViewModifier, Animatable {
     }
 
     func body(content: Content) -> some View {
-        let t = min(1, max(0, (progress - lag) / max(0.01, 1 - lag)))
-        let u = 1 - t
-        let p = CGPoint(x: u * u * from.x + 2 * u * t * control.x + t * t * to.x,
-                        y: u * u * from.y + 2 * u * t * control.y + t * t * to.y)
-        let scale = 1 - (1 - endScale) * t * t
-        let fadeIn = min(1, progress / 0.08)
-        let fadeOut = t < 0.78 ? 1 : max(0, 1 - (t - 0.78) / 0.22)
+        let raw = min(1, max(0, (progress - delay) / (1 - WordFlightLayer.spread)))
+        // Its own ease: slow off the line, quick through the middle, in gently.
+        let t = raw * raw * (3 - 2 * raw)
+        let p = arc(t, from, control, to)
+        let swell = 1 + 0.14 * sin(min(1, raw / 0.3) * .pi)
+        let scale = (1 - (1 - endScale) * t * t) * swell
+        let fadeIn = min(1, progress / 0.06)
+        let fadeOut = t < 0.8 ? 1 : max(0, 1 - (t - 0.8) / 0.2)
         content
             .scaleEffect(scale)
-            .opacity(Double(fadeIn * fadeOut) * (lag > 0 ? 0.8 : 1))
+            .opacity(Double(fadeIn * fadeOut))
             .position(p)
+    }
+}
+
+/// The tail: dots strung along the curve behind the first word, smaller the further back, all
+/// of them going as the words arrive.
+private struct DotTail: Shape {
+    var progress: CGFloat
+    var from: CGPoint
+    var control: CGPoint
+    var to: CGPoint
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let raw = min(1, max(0, progress / (1 - WordFlightLayer.spread)))
+        let lead = raw * raw * (3 - 2 * raw)
+        let going = progress < 0.8 ? 1 : max(0, 1 - (progress - 0.8) / 0.2)
+        let count = 18
+        for k in 1...count {
+            let t = lead - CGFloat(k) * 0.036
+            guard t > 0 else { break }
+            let r = 2.7 * (1 - CGFloat(k) / CGFloat(count + 1)) * going
+            guard r > 0.3 else { continue }
+            let p = arc(t, from, control, to)
+            path.addEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+        }
+        return path
+    }
+}
+
+/// Where the words went in: a ring opens and goes, a spray of dots leaves it, and a window they
+/// went into lights round its edge.
+private struct LandingBurst: View {
+    var at: CGPoint
+    var window: CGRect?
+    @State private var go = false
+
+    var body: some View {
+        let colors = MacOSLook.intelligence
+        let far: CGFloat = window != nil ? 46 : 26
+        ZStack {
+            if let w = window {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(AngularGradient(colors: colors + [colors[0]], center: .center), lineWidth: 2.5)
+                    .blur(radius: 1)
+                    .frame(width: w.width, height: w.height)
+                    .position(x: w.midX, y: w.midY)
+                    .opacity(go ? 0 : 0.85)
+            }
+            Circle()
+                .strokeBorder(AngularGradient(colors: colors + [colors[0]], center: .center), lineWidth: 2)
+                .frame(width: 28, height: 28)
+                .scaleEffect(go ? far / 12 : 0.3)
+                .opacity(go ? 0 : 0.9)
+                .position(at)
+            ForEach(0..<12, id: \.self) { i in
+                let a = Double(i) / 12 * 2 * .pi + 0.26
+                let r = i.isMultiple(of: 2) ? far : far * 0.68
+                Circle()
+                    .fill(colors[i % colors.count])
+                    .frame(width: i.isMultiple(of: 3) ? 5 : 3.5)
+                    .offset(x: go ? CGFloat(cos(a)) * r : 0, y: go ? CGFloat(sin(a)) * r : 0)
+                    .opacity(go ? 0 : 1)
+                    .position(at)
+            }
+        }
+        .onAppear { withAnimation(.easeOut(duration: 0.55)) { go = true } }
     }
 }
 

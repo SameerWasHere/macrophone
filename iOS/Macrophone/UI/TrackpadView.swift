@@ -209,12 +209,12 @@ final class TrackpadTouchView: UIView {
     private func glowMoved(_ t: UITouch) { mesh.move(ObjectIdentifier(t), to: point(t)) }
     private func glowEnded(_ t: UITouch) { mesh.lift(ObjectIdentifier(t)) }
 
-    /// A Duo's hinge moved (the deck's rise steps as it folds): a wave of dots rolls across the
-    /// plate away from the fold — from the top on the laptop's deck, from the fold's side in the book.
+    /// A Duo's hinge moved (the deck's rise steps as it folds): the dots along the fold's edge stir
+    /// — the top edge on the laptop's deck, the fold's side in the book.
     private func hingeMoved() {
         let posture = Posture.shared
         let now = CACurrentMediaTime()
-        guard window != nil, posture.hasHinge, posture.pose.isInner, now - hingeAt > 0.18 else { return }
+        guard window != nil, posture.hasHinge, posture.pose.isInner, now - hingeAt > 0.35 else { return }
         hingeAt = now
         let from: DotMesh.Origin
         if posture.pose.foldAcross {
@@ -223,7 +223,10 @@ final class TrackpadTouchView: UIView {
             let mid = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: nil).x
             from = mid < (window?.bounds.midX ?? 0) ? .trailing : .leading
         }
-        mesh.wave(from: from, reach: min(from == .top ? bounds.height : bounds.width, 280), speed: 430, strength: 0.9)
+        // Quiet (Dec 8 2026, Sameer: "I don't love the ripple effect … from the hinge … something more
+        // subtle"; it was a bright wave across the whole plate): a faint shimmer of small dots that
+        // stirs along the fold's edge and dies a thumb's width in.
+        mesh.wave(from: from, reach: 64, speed: 150, strength: 0.38)
     }
 
     override func didMoveToWindow() {
