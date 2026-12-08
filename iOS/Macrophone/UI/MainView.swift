@@ -145,6 +145,8 @@ struct MainView: View {
     /// it's the cover's view beside the window and stays at rest (Nov 4 2026: it stays built, hidden,
     /// while a window is in hand, so the change is a fade, not a rebuild).
     var windowHere: Bool { watcher.isShowing && !posture.pose.isInner }
+    /// A window in hand on the inner screen (a Duo open, a phone on its side): the words fly into it.
+    var innerWindow: Bool { watcher.isShowing && posture.pose.isInner }
     /// The phone layout's settings show.
     var phoneSettings: Bool { !showLiveWords && !windowHere }
 
@@ -176,7 +178,7 @@ struct MainView: View {
         // Siri's signal: the screen's edge glows while the mic listens.
         .overlay(ListeningEdge(active: isRecording && look == nil || look == "holding", meter: recorder.meter))
         // Delight (Nov 8 2026): the words fly into their Dock icon as they go; a milestone's note.
-        .overlay { WordFlightLayer(allowed: (regularPhone || isCover) && !inFullScreen, window: windowHere ? watchArea : nil, selection: model.selection.target) }
+        .overlay { WordFlightLayer(allowed: (regularPhone || isCover || innerWindow) && !inFullScreen, window: windowHere ? watchArea : innerWindow ? InnerWindowSpot.shared.frame : nil, selection: model.selection.target) }
         .overlay { MilestoneBanner(atRest: phoneSettings && !inFullScreen && model.sheet == nil) }
         .background(VerticalBarProbe(present: $verticalBar).frame(width: 0, height: 0).accessibilityHidden(true))
         // The first open's pages, built once ahead of it, unseen (`warmPanel`).
@@ -474,18 +476,20 @@ struct MainView: View {
                         .onChange(of: panelShown) { _, on in flyWindow(shown: on) }
                         WindowZoomFlight(origin: watchArea.origin)
                     }
-                    if showLiveWords {
-                        VStack(spacing: 0) {
-                            if windowHere {
-                                WatchStrip(watcher: watcher, compact: compact)
-                                    .padding(.horizontal, Space.margin)
-                                    .padding(.top, 8)
-                            }
-                            transcriptArea
-                        }
-                        // The cover: the words leave at once as the window comes back (they were
-                        // read through it as it faded in — Nov 4 2026), as the window leaves for them.
-                        .transition(isCover && !reduceMotion ? .handoffAfter : .opacity)
+                    if showLiveWords, windowHere {
+                        // Over a window (Dec 8 2026, Sameer: "the text should just all overlay
+                        // the window … the window should darken, the text that's being spoken
+                        // should appear above it … then a send animation of that text going
+                        // into the window"): the window stays where it is, darkened, and its
+                        // whole area is the words'. (It had stepped aside for them, a strip of
+                        // its foot left above them.) Sent, they sink into it.
+                        WordsOverWindow(main: self, cardInline: !laysOutKeyboard)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .transition(reduceMotion ? .opacity : .asymmetric(insertion: .opacity, removal: .scale(scale: 0.84).combined(with: .opacity)))
+                    } else if showLiveWords {
+                        transcriptArea
+                            .transition(isCover && !reduceMotion ? .handoffAfter : .opacity)
                     }
                 }
                 // Whatever is above takes the room that's left — it can never push the mic. Held
@@ -1253,6 +1257,43 @@ struct DestinationLine: View {
 /// The words as they're heard: serif, written from the top of the area downward like a page.
 /// Only once they fill it does it scroll, keeping the newest line in view. The words still being
 /// decided are dimmer; they settle into ink as the recognizer commits them.
+/// The words you're saying, written over the window they're going to (Dec 8 2026): the window
+/// darkened under a sheet of dark glass that takes its whole area — where they're going on its
+/// first line, the words under it, always light on dark whatever the phone's appearance. It
+/// takes the touches, so nothing clicks on the Mac through the words.
+struct WordsOverWindow: View {
+    let main: MainView
+    var corner: CGFloat = 22
+    var cardInline = true
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        VStack(spacing: 0) {
+            DestinationLine(words: main.recorder.words)
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+            LiveWords(words: main.recorder.words, listening: main.isRecording, cardInline: cardInline)
+                .padding(.horizontal, 20)
+                .padding(.top, 6)
+                .padding(.bottom, 12)
+                // Where the words were, for their flight into the window (`WordFlightLayer`).
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { Delight.shared.wordsFrame = $0 }
+                .frame(maxHeight: .infinity, alignment: .top)
+                .clipped()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background {
+            shape.fill(.ultraThinMaterial)
+                .overlay(shape.fill(Color.black.opacity(0.38)))
+                .contentShape(Rectangle())
+                .onTapGesture {}
+                .accessibilityHidden(true)
+        }
+        .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .contain)
+    }
+}
+
 struct LiveWords: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject var words: LiveTranscript
@@ -1693,7 +1734,8 @@ extension MainView {
     var keepsPanel: Bool { model.isPaired && !posture.pose.isInner }
 
     /// The window in hand shows in this layout's area.
-    var panelShown: Bool { windowHere && !showLiveWords }
+    /// (Under the words too, since Dec 8 2026: they're written over it, darkened.)
+    var panelShown: Bool { windowHere }
 
     /// The pick's window on the desktop (`DesktopWindowCard`): the regular iPhone and the cover,
     /// paired, a place with a window (the Clipboard has none).

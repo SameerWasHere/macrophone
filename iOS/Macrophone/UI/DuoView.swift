@@ -797,10 +797,12 @@ struct DuoFullScreen: View {
                     }
                 }
                 .overlay(alignment: .bottom) { MacPermissionBanner(watcher: watcher) }
-                .overlay(alignment: .bottom) {
+                .overlay {
+                    // The words over the whole picture, darkened (Dec 8 2026; a card at its foot before).
                     if main.showLiveWords {
-                        DuoLiveWords(main: main, room: geo.size)
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        WordsOverWindow(main: main, corner: 0)
+                            .padding(.top, top)
+                            .transition(main.reduceMotion ? .opacity : .asymmetric(insertion: .opacity, removal: .scale(scale: 0.84).combined(with: .opacity)))
                     }
                 }
                 .overlay {
@@ -1215,8 +1217,18 @@ struct DuoMacHalf: View {
             // 2026, round 3 — it had landed near full-screen size and re-laid to the page).
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { InnerWindowSpot.shared.frame = $0 }
             .overlay(alignment: .bottom) { MacPermissionBanner(watcher: watcher) }
-        // (Nov 10 2026: the words you're saying are on the deck, over the mic, once — they had
-        // also been laid over the window here, the same card twice on one screen.)
+            // The words you're saying, over the whole picture, darkened (Dec 8 2026, Sameer: "the
+            // text should just all overlay the window … wherever the window is, that whole area
+            // becomes the text input area"). Only here: the card over the mic on the deck is gone
+            // (it was "scrunched up in this small area", worst on the Duo).
+            .overlay {
+                if main.showLiveWords {
+                    WordsOverWindow(main: main, corner: corner)
+                        .padding(bezel)
+                        .transition(main.reduceMotion ? .opacity : .asymmetric(insertion: .opacity, removal: .scale(scale: 0.84).combined(with: .opacity)))
+                }
+            }
+            .animation(Motion.pick(Motion.settle, reduce: main.reduceMotion), value: main.showLiveWords)
     }
 
     /// The picture's height when it can't fill the half — a window shaped nothing like it (one
@@ -1235,36 +1247,6 @@ struct DuoMacHalf: View {
         let h = width * size.height / size.width + 2 * DuoLook.halfBezel
         // The header's rows above it, the answers and the keys under it.
         return h < room.height - 40 ? (h / 2).rounded() * 2 : nil
-    }
-}
-
-/// The words you're saying, over the picture (a folded half): where they're going and the words
-/// themselves on a card of glass over the foot of the screen, up to half the half.
-struct DuoLiveWords: View {
-    let main: MainView
-    var room: CGSize
-    /// Under a picture that doesn't fill the half, not over it: the card takes the room it has.
-    var below = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            DestinationLine(words: main.recorder.words)
-                .padding(.horizontal, 18)
-                .padding(.top, 14)
-            LiveWords(words: main.recorder.words, listening: main.isRecording)
-                .padding(.horizontal, 18)
-                .padding(.top, 6)
-                .padding(.bottom, 12)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .clipped()
-        }
-        .frame(maxWidth: 640)
-        .frame(height: below ? nil : max(120, min(room.height * 0.62, 320)))
-        .frame(maxHeight: below ? 360 : nil)
-        .watchGlass(RoundedRectangle(cornerRadius: WatchLook.card, style: .continuous))
-        .padding(.horizontal, 12)
-        .padding(.bottom, 12)
-        .accessibilityElement(children: .contain)
     }
 }
 
@@ -1390,18 +1372,6 @@ struct DuoDeck: View {
                     .allowsHitTesting(false)
                     .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.08)),
                                             removal: .opacity.animation(Motion.leave)))
-                }
-            }
-            .overlay(alignment: .top) {
-                if main.showLiveWords {
-                    // The room above the mic, which sits in the middle of the mode's room with
-                    // its Thread (`carousel`): the card ends over the disc, never under it.
-                    let fit = DuoLook.deckMicFit(size.height)
-                    let threadTop = max(DuoLook.deckThreadTop, (size.height - fit.slot - DuoLook.micGroup(fit.mic)) / 2)
-                    DuoLiveWords(main: main, room: size, below: true)
-                        .frame(height: max(72, threadTop + fit.slot + 6))
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
                 }
             }
     }
