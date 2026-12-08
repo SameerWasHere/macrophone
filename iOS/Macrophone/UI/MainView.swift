@@ -42,6 +42,8 @@ struct MainView: View {
     @State var desktopTop: CGFloat = 0
     /// Where the window shows (`phoneBody`, on screen): what it grows out of the Dock into.
     @State var watchArea: CGRect = .zero
+    /// The window's room while no words are over it: it keeps that size under them (`heldWindowRoom`).
+    @State var windowRoom: CGFloat = 0
     /// The window comes from the Dock and goes back into it (opened, Done) — but not when it
     /// steps aside for the words while the mic is open, or comes back after them: it grew out
     /// of the hidden Dock then, as if opened again (Nov 4 2026).
@@ -145,6 +147,8 @@ struct MainView: View {
     /// it's the cover's view beside the window and stays at rest (Nov 4 2026: it stays built, hidden,
     /// while a window is in hand, so the change is a fade, not a rebuild).
     var windowHere: Bool { watcher.isShowing && !posture.pose.isInner }
+    /// The window's height while the words are over it: what it had before them.
+    var heldWindowRoom: CGFloat? { showLiveWords && windowHere && windowRoom > 0 && !input.keysUp ? windowRoom : nil }
     /// A window in hand on the inner screen (a Duo open, a phone on its side): the words fly into it.
     var innerWindow: Bool { watcher.isShowing && posture.pose.isInner }
     /// The phone layout's settings show.
@@ -465,6 +469,13 @@ struct MainView: View {
                                 .environment(\.watchWindowHidden, !panelShown || inFullScreen)
                                 .environment(\.watchRestPicture, panelShown || watcher.isOpen ? nil
                                              : WindowSnapshots.cached(WindowSnapshots.key(mac: model.pairedMac?.id, target: model.selection.target)))
+                                // Under the words the window keeps the size it had (Dec 8 2026,
+                                // Sameer: "the layout changes can be jarring"): the mic's row
+                                // grows while he talks and the room above it shrinks, and the
+                                // window was refitted smaller under the dark glass, its keys riding
+                                // up with it — then grew back as the words left. Now it stays put
+                                // and the glass's foot alone rises and falls over it.
+                                .frame(height: heldWindowRoom, alignment: .top)
                                 // Only the picture moves (`WindowZoom`): the view itself is laid
                                 // out at once, at its own size, and only fades.
                                 .scaleEffect(zoom.panelParked ? DockZoom.parked : 1)
@@ -494,7 +505,11 @@ struct MainView: View {
                 // at the top: for a moment as the keyboard rises the window's panel can need more
                 // than the room left, and centred it rode up under the status bar (Nov 4 2026).
                 .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { watchArea = $0 }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                    watchArea = $0
+                    if windowHere, !showLiveWords { windowRoom = $0.height }
+                }
+                .onChange(of: windowHere) { _, on in if !on { windowRoom = 0 } }
                 // Clipped at the foot alone, so nothing above runs into the mic — the window's
                 // glow spills past the sides and the top as it should (Oct 31 2026, Sameer: "the
                 // glow around the window looks cut off on the sidebar").
