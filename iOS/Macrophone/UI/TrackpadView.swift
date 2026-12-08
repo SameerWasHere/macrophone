@@ -178,14 +178,23 @@ final class TrackpadTouchView: UIView {
     /// The plate's dots (Dec 7 2026, Sameer: "this cool little dot grid animation pattern as people
     /// are touching the trackpad"): a grid of dots the plate hides until a finger is on it. Around
     /// each finger they light and swell, a tail of them fades where the finger has been, and a
-    /// lift sends a ring of them outward. Two grids of the same dots, small and large, each seen
-    /// only through a soft light that follows the finger (wide for the small, tight for the
-    /// large) — all Core Animation, nothing drawn per frame. (Before: one blue glow per finger.)
-    private let dots = CAShapeLayer(), bigDots = CAShapeLayer()
-    private let dotLight = CALayer(), bigLight = CALayer()
+    /// lift lets go of them. The same day: "where the finger is actually indents the dot mesh" —
+    /// the finger presses a dimple into the grid: the dots round it lean in toward it, a shadow
+    /// pools under it, and on a lift the mesh springs back (past flat, once). The dots are one
+    /// shape, redrawn each frame a finger is down or the mesh is still moving, and seen only
+    /// through soft lights that follow the fingers. (Before the dots: one blue glow per finger.)
+    private let dots = CAShapeLayer()
+    private let dotLight = CALayer(), wells = CALayer()
     private var dotsSize = CGSize.zero
-    private struct Glow { let wide: CALayer, tight: CALayer; var trail: CGPoint }
+    private struct Glow { let wide: CALayer; var trail: CGPoint }
     private var glows: [ObjectIdentifier: Glow] = [:]
+    /// A finger's dimple: how deep (0 flat, 1 pressed; a spring, so it can pass either), where.
+    private struct Press { var p: CGPoint; var depth: CGFloat = 0; var speed: CGFloat = 0; var down = true; let well: CALayer }
+    private var presses: [ObjectIdentifier: Press] = [:]
+    /// Where the tail's lights were dropped, and until when their dots are drawn.
+    private var embers: [(p: CGPoint, until: CFTimeInterval)] = []
+    private var dotLink: CADisplayLink?
+    private var dotTick: CFTimeInterval = 0
     static let dotGap: CGFloat = 13
     private var demoing = false
 
@@ -194,9 +203,8 @@ final class TrackpadTouchView: UIView {
         isMultipleTouchEnabled = true
         backgroundColor = .clear
         dots.mask = dotLight
-        bigDots.mask = bigLight
+        layer.addSublayer(wells)
         layer.addSublayer(dots)
-        layer.addSublayer(bigDots)
         tintDots()
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (v: TrackpadTouchView, _) in v.tintDots() }
     }
@@ -208,9 +216,7 @@ final class TrackpadTouchView: UIView {
     // MARK: The dots under the finger
 
     private func tintDots() {
-        let ink = UIColor.label.resolvedColor(with: traitCollection)
-        dots.fillColor = ink.withAlphaComponent(0.5).cgColor
-        bigDots.fillColor = ink.withAlphaComponent(0.85).cgColor
+        dots.fillColor = UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.9).cgColor
     }
 
     override func layoutSubviews() {
@@ -219,33 +225,95 @@ final class TrackpadTouchView: UIView {
         dotsSize = bounds.size
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for l in [dots, bigDots, dotLight, bigLight] { l.frame = bounds }
-        dots.path = dotPath(radius: 0.9)
-        bigDots.path = dotPath(radius: 2.1)
+        for l in [dots, dotLight, wells] { l.frame = bounds }
         CATransaction.commit()
+        drawDots()
         #if DEBUG
         if !demoing, ProcessInfo.processInfo.environment["MACROPHONE_PAD_DEMO"] != nil { demoing = true; demoDots() }
         #endif
     }
 
-    /// The grid, centred on the plate so its edges are even.
-    private func dotPath(radius r: CGFloat) -> CGPath {
+    /// The dots near a finger or its tail (the rest can't be seen), each where the dimples put
+    /// it: pulled toward a finger most a thumb's width out, larger the nearer it is. The grid is
+    /// centred on the plate so its edges are even.
+    private func drawDots() {
         let gap = Self.dotGap, path = CGMutablePath()
         let cols = Int(bounds.width / gap), rows = Int(bounds.height / gap)
+        guard cols > 0, rows > 0, !(presses.isEmpty && embers.isEmpty) else { dots.path = nil; return }
         let x0 = (bounds.width - CGFloat(cols - 1) * gap) / 2, y0 = (bounds.height - CGFloat(rows - 1) * gap) / 2
-        for row in 0..<max(rows, 0) {
-            for col in 0..<max(cols, 0) {
-                path.addEllipse(in: CGRect(x: x0 + CGFloat(col) * gap - r, y: y0 + CGFloat(row) * gap - r, width: r * 2, height: r * 2))
+        let still = UIAccessibility.isReduceMotionEnabled
+        for row in 0..<rows {
+            for col in 0..<cols {
+                var x = x0 + CGFloat(col) * gap, y = y0 + CGFloat(row) * gap
+                var near = false, swell: CGFloat = 0, lean = CGVector.zero
+                for press in presses.values {
+                    let dx = press.p.x - x, dy = press.p.y - y, d = hypot(dx, dy)
+                    guard d < 130 else { continue }
+                    near = true
+                    swell = max(swell, min(max(press.depth, 0), 1) * exp(-d * d / (34 * 34)))
+                    guard !still, d > 0.01 else { continue }
+                    let u = d / 52
+                    let pull = 7 * press.depth * u * exp(0.5 - u * u / 2)
+                    lean.dx += dx / d * pull
+                    lean.dy += dy / d * pull
+                }
+                if !near { near = embers.contains { abs($0.p.x - x) < 62 && abs($0.p.y - y) < 62 } }
+                guard near else { continue }
+                x += lean.dx
+                y += lean.dy
+                let r = 0.9 + 1.3 * swell
+                path.addEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
             }
         }
-        return path
+        dots.path = path
     }
 
-    /// A round light for a grid's mask: full in the middle, gone at the rim.
-    private func light(radius r: CGFloat, at p: CGPoint, strength: CGFloat = 1) -> CAGradientLayer {
+    private func startDots() {
+        guard dotLink == nil else { return }
+        let l = CADisplayLink(target: self, selector: #selector(dotsTick(_:)))
+        l.add(to: .main, forMode: .common)
+        dotLink = l
+        dotTick = CACurrentMediaTime()
+    }
+
+    /// Each frame: the dimples spring toward pressed or flat, their shadows follow, the dots are
+    /// redrawn; it stops once nothing is lit.
+    @objc private func dotsTick(_ l: CADisplayLink) {
+        let now = CACurrentMediaTime()
+        let dt = CGFloat(min(now - dotTick, 1.0 / 30))
+        dotTick = now
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (id, var press) in presses {
+            let target: CGFloat = press.down ? 1 : 0
+            if UIAccessibility.isReduceMotionEnabled {
+                press.depth += (target - press.depth) * min(1, dt * 14)
+            } else {
+                press.speed += (-300 * (press.depth - target) - 15 * press.speed) * dt
+                press.depth += press.speed * dt
+            }
+            press.well.opacity = Float(min(max(press.depth, 0), 1))
+            if !press.down, abs(press.depth) < 0.01, abs(press.speed) < 0.08 {
+                press.well.removeFromSuperlayer()
+                presses[id] = nil
+            } else {
+                presses[id] = press
+            }
+        }
+        embers.removeAll { $0.until < now }
+        drawDots()
+        CATransaction.commit()
+        if presses.isEmpty, embers.isEmpty {
+            dotLink?.invalidate()
+            dotLink = nil
+        }
+    }
+
+    /// A round light for the dots' mask (or a dimple's shadow): full in the middle, gone at the rim.
+    private func light(radius r: CGFloat, at p: CGPoint, strength: CGFloat = 1, middle: CGFloat = 0.5) -> CAGradientLayer {
         let g = CAGradientLayer()
         g.type = .radial
-        g.colors = [strength, strength * 0.5, 0].map { UIColor.black.withAlphaComponent($0).cgColor }
+        g.colors = [strength, strength * middle, 0].map { UIColor.black.withAlphaComponent($0).cgColor }
         g.locations = [0, 0.45, 1]
         g.startPoint = CGPoint(x: 0.5, y: 0.5)
         g.endPoint = CGPoint(x: 1, y: 1)
@@ -277,12 +345,18 @@ final class TrackpadTouchView: UIView {
     private func glowBegan(_ t: UITouch) { glowBegan(ObjectIdentifier(t), at: point(t)) }
 
     private func glowBegan(_ id: ObjectIdentifier, at p: CGPoint) {
-        let wide = light(radius: 96, at: p), tight = light(radius: 46, at: p)
+        let wide = light(radius: 96, at: p, middle: 0.4)
         dotLight.addSublayer(wide)
-        bigLight.addSublayer(tight)
-        glows[id] = Glow(wide: wide, tight: tight, trail: p)
+        glows[id] = Glow(wide: wide, trail: p)
         fade(wide, from: 0, to: 1, scale: (0.3, 1), over: 0.22)
-        fade(tight, from: 0, to: 1, scale: (0.3, 1), over: 0.22)
+        // The dimple's shadow: deeper on the light plate's aluminium than on space black.
+        presses[id]?.well.removeFromSuperlayer()
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let well = light(radius: 66, at: p, strength: dark ? 0.5 : 0.16, middle: 0.55)
+        well.opacity = 0
+        wells.addSublayer(well)
+        presses[id] = Press(p: p, well: well)
+        startDots()
     }
 
     private func glowMoved(_ t: UITouch) { glowMoved(ObjectIdentifier(t), to: point(t)) }
@@ -292,13 +366,15 @@ final class TrackpadTouchView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         g.wide.position = p
-        g.tight.position = p
+        presses[id]?.well.position = p
         CATransaction.commit()
+        presses[id]?.p = p
         // The tail: a dimmer light left behind every so often, fading where it was dropped.
         if hypot(p.x - g.trail.x, p.y - g.trail.y) > 18 {
-            let ember = light(radius: 58, at: g.trail, strength: 0.9)
+            let ember = light(radius: 58, at: g.trail, strength: 0.5)
             dotLight.addSublayer(ember)
             fade(ember, from: 1, to: 0, over: 0.8, remove: true)
+            embers.append((g.trail, CACurrentMediaTime() + 0.85))
             g.trail = p
             glows[id] = g
         }
@@ -306,11 +382,11 @@ final class TrackpadTouchView: UIView {
 
     private func glowEnded(_ t: UITouch) { glowEnded(ObjectIdentifier(t)) }
 
-    /// The lift: the light spreads out through the dots and goes.
+    /// The lift: the mesh springs back and the light spreads out through the dots and goes.
     private func glowEnded(_ id: ObjectIdentifier) {
+        presses[id]?.down = false
         guard let g = glows.removeValue(forKey: id) else { return }
-        fade(g.wide, from: 1, to: 0, scale: (1, 1.7), over: 0.45, remove: true)
-        fade(g.tight, from: 1, to: 0, scale: (1, 1.5), over: 0.3, remove: true)
+        fade(g.wide, from: 1, to: 0, scale: (1, 1.5), over: 0.5, remove: true)
     }
 
     /// `MACROPHONE_PAD_DEMO`: a finger that lands, sweeps and lifts, over and over (pictures of
@@ -603,7 +679,7 @@ final class TrackpadTouchView: UIView {
 
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
-        if newWindow == nil { endMomentum(); holdTimer?.invalidate() }
+        if newWindow == nil { endMomentum(); holdTimer?.invalidate(); dotLink?.invalidate(); dotLink = nil }
     }
 }
 
