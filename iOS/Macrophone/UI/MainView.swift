@@ -1301,29 +1301,45 @@ struct LiveWords: View {
     /// The fix card under the words (false: the screen draws it on the keyboard itself — the
     /// regular iPhone, `MainView.phoneBody`).
     var cardInline = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// When each word first showed: a new one fades in (Dec 8 2026, Sameer: "come in more like a
+    /// fade in").
+    @State private var ages = WordAges()
+    /// Words are still fading in: the clock that draws them runs only then.
+    @State private var fading = false
+    /// Cleanup's wipe across the words, 0 → 1: its words behind the light, the heard ones ahead.
+    @State private var wipe: CGFloat = 0
 
     var body: some View {
         let parts = words.parts
+        let built = build(parts)
+        let _ = ages.note(built.spans.count, animated: !reduceMotion)
         VStack(spacing: 8) {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
                     // Room under the fade, so unscrolled words start clear of it.
                     Color.clear.frame(height: 22)
-                    label(parts)
-                        // The words are links (to their fix), drawn in ink, not link blue.
-                        .tint(Ink.ink)
-                        .font(.serif(.title2))
-                        .lineSpacing(4)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .contentTransition(.opacity)
-                        // A fix (and its card coming and going) lands at once: a fixed word
-                        // re-flows the lines, and the cross-fade drew both versions over each
-                        // other for a moment (Nov 4 2026).
-                        .animation(nil, value: model.wordFixes)
-                        .animation(nil, value: model.fixDraft)
+                    ZStack(alignment: .topLeading) {
+                        TimelineView(.animation(minimumInterval: 1.0 / 40, paused: !fading)) { clock in
+                            page(label(built, parts: parts, now: clock.date))
+                        }
+                        // Cleanup at work: a light passes over the words while it thinks…
+                        .modifier(PolishShimmer(on: words.polishing && words.cleaned == nil && !reduceMotion))
+                        // …and what it made of them is wiped in behind a line of light.
+                        .mask { WipeMask(at: wipe, behind: false) }
+                        if let cleaned = words.cleaned {
+                            page(Text(cleaned).foregroundStyle(Ink.ink))
+                                .mask { WipeMask(at: wipe, behind: true) }
+                                .overlay { WipeLight(at: wipe) }
+                                .transition(.identity)
+                        }
+                    }
+                    // A fix (and its card coming and going) lands at once: a fixed word
+                    // re-flows the lines, and the cross-fade drew both versions over each
+                    // other for a moment (Nov 4 2026).
+                    .animation(nil, value: model.wordFixes)
+                    .animation(nil, value: model.fixDraft)
                     Color.clear.frame(height: 1).id("end")
                 }
             }
@@ -1338,6 +1354,16 @@ struct LiveWords: View {
             })
             .onChange(of: parts) { _, _ in
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
+                if !reduceMotion { fading = true }
+            }
+            .task(id: parts) {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                if !Task.isCancelled { fading = false }
+            }
+            .onChange(of: words.cleaned) { _, now in
+                if now == nil { wipe = 0 }
+                else if reduceMotion { wipe = 1 }
+                else { withAnimation(.easeInOut(duration: 0.36)) { wipe = 1 } }
             }
         }
         // A settled word tapped: its card (Nov 3 2026 — fix a word before it goes).
@@ -1358,31 +1384,181 @@ struct LiveWords: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility3)
     }
 
-    /// One Text (one layout pass): each settled word a link to its fix (in ink, a fixed one with a
-    /// cyan underline, a taken-out one struck through), the words still settling dimmer.
-    private func label(_ parts: LiveTranscript.Parts) -> Text {
-        if parts.isEmpty { return Text(listening ? "Listening…" : " ").foregroundStyle(Ink.tertiary) }
-        var settled = AttributedString()
+    private func page(_ text: Text) -> some View {
+        text
+            // The words are links (to their fix), drawn in ink, not link blue.
+            .tint(Ink.ink)
+            .font(.serif(.title2))
+            .lineSpacing(4)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The words as one attributed string, and where each word is in it (by characters), so a
+    /// frame of the fade only recolours the few words still arriving.
+    struct Built {
+        var text = AttributedString()
+        /// One per word, settled then pending: its characters and whether it's still settling.
+        var spans: [(from: Int, count: Int, pending: Bool)] = []
+    }
+
+    /// Each settled word a link to its fix (in ink, a fixed one with a cyan underline, a
+    /// taken-out one struck through), the words still settling dimmer.
+    private func build(_ parts: LiveTranscript.Parts) -> Built {
+        var out = Built()
+        var at = 0, chars = 0
+        func add(_ piece: AttributedString, _ n: Int) { out.text += piece; chars += n }
         let ns = parts.settled as NSString
-        var at = 0
         for (i, r) in WordFixes.words(parts.settled).enumerated() {
-            if r.location > at { settled += AttributedString(ns.substring(with: NSRange(location: at, length: r.location - at))) }
+            if r.location > at {
+                let gap = ns.substring(with: NSRange(location: at, length: r.location - at))
+                add(AttributedString(gap), gap.count)
+            }
             let fix = model.wordFixes.first { $0.index == i }
-            var word = AttributedString(fix.map { $0.replacement.isEmpty ? $0.original : $0.replacement } ?? ns.substring(with: r))
+            let shown = fix.map { $0.replacement.isEmpty ? $0.original : $0.replacement } ?? ns.substring(with: r)
+            var word = AttributedString(shown)
             word.link = URL(string: "macrophone-fix://\(i)")
             if let fix {
                 word.underlineStyle = fix.replacement.isEmpty ? nil : Text.LineStyle(pattern: .solid, color: Light.cyan)
                 word.strikethroughStyle = fix.replacement.isEmpty ? Text.LineStyle(pattern: .solid, color: Ink.tertiary) : nil
             }
             if model.fixDraft?.index == i { word.backgroundColor = Light.cyan.opacity(0.18) }
-            settled += word
+            out.spans.append((chars, shown.count, false))
+            add(word, shown.count)
             at = NSMaxRange(r)
         }
-        if at < ns.length { settled += AttributedString(ns.substring(from: at)) }
-        let settledText = Text(settled).foregroundStyle(Ink.ink)
-        guard !parts.pending.isEmpty else { return settledText }
-        let pending = Text(parts.pending).foregroundStyle(Ink.secondary)
-        return parts.settled.isEmpty ? pending : settledText + Text(" ") + pending
+        if at < ns.length {
+            let rest = ns.substring(from: at)
+            add(AttributedString(rest), rest.count)
+        }
+        out.text.foregroundColor = Ink.ink
+        guard !parts.pending.isEmpty else { return out }
+        if !parts.settled.isEmpty { add(AttributedString(" "), 1) }
+        for (k, w) in parts.pending.split(separator: " ", omittingEmptySubsequences: true).enumerated() {
+            if k > 0 { add(AttributedString(" "), 1) }
+            var word = AttributedString(String(w))
+            word.foregroundColor = Ink.secondary
+            out.spans.append((chars, w.count, true))
+            add(word, w.count)
+        }
+        return out
+    }
+
+    /// One Text (one layout pass). A word that has just arrived fades in: for those few, this
+    /// frame's colour (and no link yet — a link draws in the tint, whatever its colour).
+    private func label(_ built: Built, parts: LiveTranscript.Parts, now: Date) -> Text {
+        if parts.isEmpty { return Text(listening ? "Listening…" : " ").foregroundStyle(Ink.tertiary) }
+        var text = built.text
+        for i in ages.young(now: now) where i < built.spans.count {
+            let s = built.spans[i]
+            let from = text.index(text.startIndex, offsetByCharacters: s.from)
+            let to = text.index(from, offsetByCharacters: s.count)
+            text[from..<to].link = nil
+            text[from..<to].foregroundColor = (s.pending ? Ink.secondary : Ink.ink).opacity(ages.shown(i, now: now))
+        }
+        return Text(text)
+    }
+}
+
+/// When each of the words on screen first showed (not state: noting a word draws nothing).
+final class WordAges {
+    static let fade: TimeInterval = 0.42
+    private var born: [Date] = []
+    private var seeded = false
+
+    /// The words now number this many: the new ones are born now — several at once a breath
+    /// apart, so a burst of them arrives as a ripple along the line, never all at a stroke.
+    func note(_ count: Int, animated: Bool, now: Date = Date()) {
+        // Words already there when the view is made (it's rebuilt as the layout changes) are old.
+        if !seeded { seeded = true; born = Array(repeating: .distantPast, count: count); return }
+        if count < born.count { born.removeLast(born.count - count) }
+        let fresh = count - born.count
+        guard fresh > 0 else { return }
+        let step = min(0.045, 0.5 / Double(fresh))
+        for k in 0..<fresh { born.append(animated ? now.addingTimeInterval(Double(k) * step) : .distantPast) }
+    }
+
+    /// The words still fading in.
+    func young(now: Date) -> [Int] {
+        var out: [Int] = []
+        var i = born.count - 1
+        // (Born in order: the first old one from the end ends the search.)
+        while i >= 0, now.timeIntervalSince(born[i]) < Self.fade { out.append(i); i -= 1 }
+        return out
+    }
+
+    func shown(_ i: Int, now: Date) -> Double {
+        let t = min(1, max(0, now.timeIntervalSince(born[i]) / Self.fade))
+        return t * t * (3 - 2 * t)
+    }
+}
+
+/// Cleanup at work on the words: they dim a little and a band of light passes along them.
+struct PolishShimmer: ViewModifier {
+    var on: Bool
+    func body(content: Content) -> some View {
+        if on {
+            TimelineView(.animation) { clock in
+                let t = clock.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.15) / 1.15
+                let x = -0.4 + 1.8 * t
+                content.mask {
+                    LinearGradient(stops: [.init(color: .black.opacity(0.5), location: 0),
+                                           .init(color: .black.opacity(0.5), location: max(0, min(1, x - 0.22))),
+                                           .init(color: .black, location: max(0, min(1, x))),
+                                           .init(color: .black.opacity(0.5), location: max(0, min(1, x + 0.22))),
+                                           .init(color: .black.opacity(0.5), location: 1)],
+                                   startPoint: .leading, endPoint: .trailing)
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// The wipe's two sides: what's behind the light (the cleaned words) and what's ahead of it (the
+/// heard ones), a soft edge between them so no letter is cut in half.
+struct WipeMask: View, Animatable {
+    var at: CGFloat
+    var behind: Bool
+    var animatableData: CGFloat {
+        get { at }
+        set { at = newValue }
+    }
+    var body: some View {
+        // (The edge runs off both ends, so 0 and 1 are all of one and none of the other.)
+        let soft: CGFloat = 0.07
+        let x = -soft + at * (1 + 2 * soft)
+        let a = min(1, max(0, x - soft)), b = min(1, max(0, x + soft))
+        LinearGradient(stops: [.init(color: behind ? .black : .clear, location: 0),
+                               .init(color: behind ? .black : .clear, location: a),
+                               .init(color: behind ? .clear : .black, location: b),
+                               .init(color: behind ? .clear : .black, location: 1)],
+                       startPoint: .leading, endPoint: .trailing)
+    }
+}
+
+/// The line of light that wipes the cleaned words in: it crosses with the wipe and is gone.
+struct WipeLight: View, Animatable {
+    var at: CGFloat
+    var animatableData: CGFloat {
+        get { at }
+        set { at = newValue }
+    }
+    var body: some View {
+        GeometryReader { g in
+            let glow = sin(.pi * min(1, max(0, at)))
+            Capsule()
+                .fill(LinearGradient(colors: [.white.opacity(0), .white, .white.opacity(0)], startPoint: .top, endPoint: .bottom))
+                .frame(width: 2, height: g.size.height + 12)
+                .shadow(color: Light.cyan.opacity(0.9), radius: 7)
+                .shadow(color: .white.opacity(0.5), radius: 2)
+                .position(x: at * g.size.width, y: g.size.height / 2)
+                .opacity(glow)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

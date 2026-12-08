@@ -26,8 +26,8 @@ enum DockLook {
     /// The room over the shelf for the pick's label and a magnified icon.
     static let headroom: CGFloat = 34
     /// How much an icon under the finger grows, and how far the swell reaches either side.
-    static let magnify: CGFloat = 0.42
-    static let reach: CGFloat = 92
+    static let magnify: CGFloat = 0.5
+    static let reach: CGFloat = 96
 }
 
 /// Where the pick's icon is on screen (Nov 4 2026, Sameer picked "the Dock icon opens into the
@@ -47,6 +47,9 @@ struct SendToDock: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Where a scrubbing finger is along the row, in the row's own space; nil when none is.
     @State private var finger: CGFloat?
+    /// The icon under the scrubbing finger: its name shows over it, as the Dock names the icon
+    /// under the pointer, with a tick as the finger crosses to the next (Dec 8 2026).
+    @State private var hover: String?
     /// The row is wider than the shelf: it scrolls, and a drag scrolls rather than picks.
     @State private var overflows = false
     @State private var centres: [String: CGFloat] = [:]
@@ -78,7 +81,7 @@ struct SendToDock: View {
                         // No open apps: nothing for the divider to divide (Nov 5 2026).
                         if !apps.isEmpty { DockDivider() }
                         ForEach(stacks) { p in icon(p, selected: selected, notOpen: notOpen, shelf: width, room: outer.size.width - 24) }
-                        DockApplications(scale: scale(for: "more")) { model.sheet = .openApp }
+                        DockApplications(scale: scale(for: "more"), label: hover == "more" ? "More Apps" : nil) { model.sheet = .openApp }
                             .background(centre("more"))
                     }
                     .environment(\.dockIcon, side)
@@ -87,7 +90,10 @@ struct SendToDock: View {
                     .padding(.top, DockLook.headroom)
                     .coordinateSpace(.named("dock"))
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+                        // (Not mid-scrub: the swell itself widens the row, and a full Dock
+                        // then counted as scrolling and let go of the finger.)
                         contentWidth = w
+                        guard finger == nil else { return }
                         overflows = w > room + 1
                     }
                     .simultaneousGesture(scrub(places: places))
@@ -111,6 +117,23 @@ struct SendToDock: View {
             }
         }
         .frame(height: DockLook.shelfHeight + DockLook.headroom)
+        #if DEBUG
+        .task {
+            // MACROPHONE_DOCK_SCRUB=1: a finger slides along the Dock and back.
+            guard DebugHooks.env["MACROPHONE_DOCK_SCRUB"] == "1" else { return }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            let xs = centres.values.sorted()
+            guard let lo = xs.first, let hi = xs.last else { return }
+            for k in Array(0...60) + Array((0...60).reversed()) {
+                let x = lo + (hi - lo) * CGFloat(k) / 60
+                withAnimation(.interactiveSpring(response: 0.18, dampingFraction: 0.82)) { finger = x }
+                let near = centres.min { abs($0.value - x) < abs($1.value - x) }
+                hover = near.flatMap { abs($0.value - x) < DockLook.icon * 0.8 ? $0.key : nil }
+                try? await Task.sleep(nanoseconds: 33_000_000)
+            }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { finger = nil; hover = nil }
+        }
+        #endif
         .onDisappear { DockSpot.shared.pick = nil }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Send to, on your Mac's Dock")
@@ -143,9 +166,9 @@ struct SendToDock: View {
                         canWatchWindows: model.looksConnected && p.kind == .app,
                         room: room,
                         onWatchWindow: { watch($0) },
-                        label: isPick ? current.displayName : nil,
+                        label: hover.map { $0 == p.id ? (isPick ? current.displayName : p.name) : nil } ?? (isPick ? current.displayName : nil),
                         notOpen: isPick && notOpen,
-                        labelShift: isPick ? labelShift(shelf: shelf) : 0,
+                        labelShift: (hover.map { $0 == p.id } ?? isPick) ? labelShift(shelf: shelf) : 0,
                         onLabelWidth: { labelWidth = $0 },
                         onPickMid: { pickMid = $0 },
                         onWatch: { watch() }) { pick($0) }
@@ -184,9 +207,15 @@ struct SendToDock: View {
             .onChanged { v in
                 guard !overflows else { return }
                 withAnimation(.interactiveSpring(response: 0.18, dampingFraction: 0.82)) { finger = v.location.x }
+                let near = centres.min { abs($0.value - v.location.x) < abs($1.value - v.location.x) }
+                let under = near.flatMap { abs($0.value - v.location.x) < DockLook.icon * 0.8 ? $0.key : nil }
+                if under != hover {
+                    if under != nil { Haptics.pick() }
+                    hover = under
+                }
             }
             .onEnded { v in
-                defer { withAnimation(Motion.pick(.spring(response: 0.3, dampingFraction: 0.75), reduce: reduceMotion)) { finger = nil } }
+                defer { withAnimation(Motion.pick(.spring(response: 0.3, dampingFraction: 0.75), reduce: reduceMotion)) { finger = nil; hover = nil } }
                 guard !overflows else { return }
                 let near = centres.min { abs($0.value - v.location.x) < abs($1.value - v.location.x) }
                 guard let near, abs(near.value - v.location.x) < DockLook.icon else { return }
@@ -283,7 +312,7 @@ private struct DockIcon: View {
                 .onGeometryChange(for: CGRect?.self) { [selected] g in selected ? g.frame(in: .global) : nil } action: { r in
                     if let r { DockSpot.shared.pick = r }
                 }
-                .onGeometryChange(for: CGFloat?.self) { [selected] g in selected ? g.frame(in: .named("shelf")).midX : nil } action: { x in
+                .onGeometryChange(for: CGFloat?.self) { [named = label != nil] g in named ? g.frame(in: .named("shelf")).midX : nil } action: { x in
                     if let x { onPickMid(x) }
                 }
                 .overlay(alignment: .topTrailing) {
@@ -456,6 +485,7 @@ private struct DockDivider: View {
 /// + at the Dock's end: any app on the Mac, open or not.
 private struct DockApplications: View {
     var scale: CGFloat
+    var label: String?
     var action: () -> Void
     @Environment(\.dockIcon) private var dockIcon
 
@@ -475,6 +505,15 @@ private struct DockApplications: View {
             .frame(width: size * scale)
         }
         .buttonStyle(DockPress())
+        .overlay(alignment: .top) {
+            if let label {
+                DockLabel(text: label).fixedSize()
+                    .offset(y: -DockLook.headroom + 2 - (scale - 1) * dockIcon)
+                    .transition(.opacity.animation(.easeOut(duration: 0.06)))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .accessibilityLabel("More apps")
         .accessibilityHint("Opens any app on your Mac, even one that isn't open, and sends there.")
         .accessibilityIdentifier("more-apps")

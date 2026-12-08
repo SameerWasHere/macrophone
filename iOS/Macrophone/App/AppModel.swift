@@ -719,6 +719,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var startError: Recorder.StartError?
     /// True from the moment recording stops until the dictation is in history (cleanup runs here).
     @Published private(set) var processing = false
+    /// The cleaned words are being shown before they go: the words' view stays up for them.
+    private var polishHold: UUID?
 
     func toggleRecording() {
         if recorder.isActive { stopRecording() } else { Task { await startRecording() } }
@@ -1035,7 +1037,7 @@ final class AppModel: ObservableObject {
     private func finish(id: UUID, raw: String, route: Route, outcome o: Recorder.Outcome, livePieces: Int? = nil) async {
         processing = true
         inFlight += 1
-        defer { processing = false; inFlight -= 1 }
+        defer { if polishHold == nil { processing = false }; inFlight -= 1 }
         let level = effectiveCleanupLevel
         log.add("target: \(Self.kind(route.target))\(route.send ? " + send" : "")\(route.spoken != nil ? " (said)" : "")")
         // The prefix is only for the phone: what's cleaned and sent starts after it.
@@ -1043,6 +1045,7 @@ final class AppModel: ObservableObject {
         var partial = false
         if level != .off {
             status = .cleaning
+            recorder.words.polishing = true
             let t0 = Date()
             // Cleaned during a pause, with nothing said after it: no wait at all.
             let ahead = await cleanedAhead(route.body, level: level, language: o.language)
@@ -1058,7 +1061,11 @@ final class AppModel: ObservableObject {
         }
         #if DEBUG
         // A stand-in edit the simulator can show (no model there): "so um i think" → "So I think."
-        if DebugHooks.env["MACROPHONE_FAKE_EDIT"] == "1" { cleaned = DebugHooks.fakeEdit(route.body) }
+        if DebugHooks.env["MACROPHONE_FAKE_EDIT"] == "1" {
+            // (MACROPHONE_FAKE_EDIT_WAIT=<s>: the model's thinking time, to see the words shimmer.)
+            if let wait = DebugHooks.env["MACROPHONE_FAKE_EDIT_WAIT"].flatMap(Double.init) { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9)) }
+            cleaned = DebugHooks.fakeEdit(route.body)
+        }
         #endif
         let cleanupRan = cleaned != nil
         if cleaned == nil, route.body != raw { cleaned = route.body }
@@ -1075,8 +1082,27 @@ final class AppModel: ObservableObject {
         history.add(HistoryItem(dictation: d, delivery: .sending, partialCleanup: partial ? true : nil, spokenPrefix: route.spoken))
         refreshHistory()
         // The words leave the transcript for their place (Delight, Nov 8 2026).
-        Delight.shared.wordsLeaving(d.text, target: route.target)
-        processing = false
+        recorder.words.polishing = false
+        if cleanupRan, d.text != route.body, sceneActive, !UIAccessibility.isReduceMotionEnabled {
+            // Cleanup changed them: its words are wiped in over the heard ones, seen for a moment,
+            // and then they go (Dec 8 2026). Nothing waits for it — they're on their way to the
+            // Mac meanwhile, and a landing that beats the flight is caught when it ends.
+            recorder.words.showCleaned(d.text)
+            Delight.shared.wordsWaiting()
+            let hold = UUID()
+            polishHold = hold
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 620_000_000)
+                Delight.shared.wordsLeaving(d.text, target: route.target, waited: true)
+                guard self.polishHold == hold else { return }
+                self.polishHold = nil
+                if self.inFlight == 0 { self.processing = false }
+            }
+        } else {
+            polishHold = nil
+            Delight.shared.wordsLeaving(d.text, target: route.target)
+            processing = false
+        }
         resolveTextWaiters(d.text)
         await deliver(d, resend: false)
         if o.reason == .hardCap { status = .notice("Stopped at 10:00, the limit for one dictation — it was sent") }

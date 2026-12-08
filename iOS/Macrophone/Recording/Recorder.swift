@@ -48,7 +48,18 @@ final class LiveTranscript: ObservableObject {
     @Published private(set) var parts = Parts()
     var text: String { parts.text }
 
+    /// Cleanup is at work on the words (they shimmer), and what it made of them, shown in their
+    /// place for a moment before they go (Dec 8 2026). New words end both.
+    @Published var polishing = false
+    @Published private(set) var cleaned: String?
+    func showCleaned(_ text: String) {
+        polishing = false
+        cleaned = text
+    }
+
     func set(settled: String, pending: String) {
+        if cleaned != nil { cleaned = nil }
+        if polishing { polishing = false }
         let p = Parts(settled: settled, pending: pending)
         if p != parts { parts = p }
     }

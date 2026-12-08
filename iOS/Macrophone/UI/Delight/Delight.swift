@@ -36,8 +36,9 @@ final class Delight: ObservableObject {
     private var pendingCatch: (ok: Bool, sent: Bool)?
 
     /// The words leave the phone (cleanup done, the send begins).
-    func wordsLeaving(_ text: String, target: TargetRef?) {
-        pendingCatch = nil
+    func wordsLeaving(_ text: String, target: TargetRef?, waited: Bool = false) {
+        // (After `wordsWaiting`, a landing already heard is kept for the flight's end.)
+        if !waited { pendingCatch = nil }
         let words = Self.firstWords(text)
         guard !words.isEmpty else { flight = .none; return }
         flight = .flying
@@ -49,6 +50,13 @@ final class Delight: ObservableObject {
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             if self.leaving?.id == l.id, self.flight == .flying { self.flightArrived() }
         }
+    }
+
+    /// The words are about to leave, a moment from now (cleanup's are being shown first): a
+    /// landing meanwhile waits for the flight.
+    func wordsWaiting() {
+        pendingCatch = nil
+        flight = .flying
     }
 
     /// The flight layer couldn't fly them (no Dock on screen, Reduce Motion, another layout).

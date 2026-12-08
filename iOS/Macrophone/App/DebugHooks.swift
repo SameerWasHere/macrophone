@@ -42,6 +42,7 @@ import UIKit
 /// MACROPHONE_FAKE_CLEANUP=1                  a stand-in cleaner: the words come back as spoken, marked cleaned at the
 ///                                            level, so the route (and the Mac) see the level the real model would run
 /// MACROPHONE_FAKE_EDIT=1                     the final words edited as cleanup would (Type as I speak's correction)
+/// MACROPHONE_FAKE_EDIT_WAIT=<s>              …after this long (the words shimmer while cleanup thinks, then its words wipe in)
 /// MACROPHONE_TYPE_LIVE=1|0                   Type as I speak on / off for this run (not saved)
 /// MACROPHONE_ROUTE_PROBE=1                   a hidden "debug-route" element reads the last dictation's target/send/cleanup
 ///                                            (and, at Custom, the instructions the cleaner was given)
@@ -110,6 +111,7 @@ import UIKit
 /// MACROPHONE_MIC_LOOK=pressed|holding|starting|finishing|sending|sent|queued|error|disabled
 ///                                            holds one of the mic button's looks (the Thread and the sky follow; holding
 ///                                            pairs with MACROPHONE_FAKE_RECORDING for "let go to send")
+/// MACROPHONE_DOCK_SCRUB=1                    a finger slides along the Dock and back, 3 s after it shows (the swell, the names)
 /// MACROPHONE_HITCH=1                         time each action to the next frame (`HitchProbe`), marked in recordings
 /// MACROPHONE_NO_WARMUP=1                     skip the first open's warm-up after launch (`MainView.warmPanel`), to compare
 /// MACROPHONE_A11Y=motion,transparency,contrast  the mic button as under Reduce Motion / Reduce Transparency / Increase
@@ -491,6 +493,7 @@ enum DebugHooks {
                     if a == "open" {
                         // The Dock's second tap / Show it here (as they call it: no animation of
                         // their own — the screens animate what changes).
+                        DockSpot.shared.watchedAt = .now
                         model.watcher.open(model.selection.target)
                     } else if a == "show" {
                         // The glance's Show it here (as the button calls it).

@@ -29,6 +29,9 @@ final class WindowZoom: ObservableObject {
 
     @Published private(set) var image: UIImage?
     @Published private(set) var place: WindowZoomPlace?
+    /// Out of the Dock's icon and back into it, the picture pours as a Mac's window does — the
+    /// genie (Dec 8 2026). It flew straight and shrank, as it still does to the desktop's card.
+    @Published private(set) var genie: Genie?
     /// The card's own picture waits under the flying one.
     @Published private(set) var cardHidden = false
     /// An open's flight is under way and the window view stays hidden until it's most of the way.
@@ -45,8 +48,12 @@ final class WindowZoom: ObservableObject {
     private var aimed = false
     /// The window came out of the Dock's icon: Done puts it back there.
     private var openedFromIcon = false
+    /// Where that icon was when the window came out of it: Done pours it back there. (While the
+    /// window shows, the Dock under it is laid out elsewhere, and its icon's place then was
+    /// where the pour went — past the Dock, Dec 8 2026.)
+    private var iconHome: CGRect?
 
-    var flying: Bool { place != nil }
+    var flying: Bool { place != nil || genie != nil }
 
     /// The window view came or went: it's unparked at once, parked once it has faded out.
     func panelChanged(shown: Bool) {
@@ -89,9 +96,15 @@ final class WindowZoom: ObservableObject {
             if let icon = DockSpot.shared.pick, Self.onScreen(icon), icon.width > 1,
                let t = DockSpot.shared.watchedAt, t.timeIntervalSinceNow > -1.5 {
                 openedFromIcon = true
-                var from = WindowZoomPlace.whole(Self.fit(image.size, in: icon), corner: 6)
-                from.opacity = 0
-                start(image: image, at: from)
+                iconHome = icon
+                pour(image: image, icon: icon, window: Self.estimate(image: image.size, area: area, compact: compact), opening: true)
+                holdsPanel = true
+                let g = generation
+                // The viewer, once it has laid out with its header, is where it lands exactly.
+                after(0.05, g) { if let real = Self.viewerPlace(in: area) { self.genie?.window = real } }
+                after(0.34, g) { withAnimation(.easeOut(duration: 0.14)) { self.holdsPanel = false } }
+                after(Genie.opens + 0.03, g) { self.finish() }
+                return
             } else if let card = DesktopWindowSpot.shared.frame, Self.onScreen(card) {
                 openedFromIcon = false
                 start(image: image, at: .whole(card, corner: DesktopWindowLook.corner))
@@ -126,8 +139,14 @@ final class WindowZoom: ObservableObject {
     func closing(image: UIImage?, area: CGRect, compact: Bool, fromCard: Bool) {
         guard let image else { return }
         let home: WindowZoomPlace
-        if !fromCard, openedFromIcon, let icon = DockSpot.shared.pick, Self.onScreen(icon), icon.width > 1 {
-            home = WindowZoomPlace(clip: Self.fit(image.size, in: icon), picture: Self.fit(image.size, in: icon), corner: 6, opacity: 0)
+        if !fromCard, openedFromIcon, let icon = iconHome ?? DockSpot.shared.pick, Self.onScreen(icon), icon.width > 1 {
+            let from = Self.viewerPlace(in: area) ?? Self.estimate(image: image.size, area: area, compact: compact)
+            pour(image: image, icon: icon, window: from, opening: false)
+            leaving = true
+            let g = generation
+            after(0.35, g) { self.leaving = false }
+            after(Genie.closes + 0.03, g) { self.finish() }
+            return
         } else if let card = DesktopWindowSpot.shared.frame, Self.onScreen(card) {
             // The card shows the same picture whole, aspect-fit in its own shape.
             let r = Self.fit(image.size, in: card)
@@ -156,6 +175,19 @@ final class WindowZoom: ObservableObject {
         }
     }
 
+    /// The genie's flight begins: between the Dock's icon and the window's place.
+    private func pour(image: UIImage, icon: CGRect, window: WindowZoomPlace, opening: Bool) {
+        generation &+= 1
+        aimed = true
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) {
+            self.image = image
+            self.place = nil
+            self.genie = Genie(icon: icon, window: window, opening: opening)
+        }
+    }
+
     private func finish() {
         var t = Transaction()
         t.disablesAnimations = true
@@ -163,6 +195,7 @@ final class WindowZoom: ObservableObject {
         withTransaction(t) {
             image = nil
             place = nil
+            genie = nil
             cardHidden = false
             holdsPanel = false
             leaving = false
@@ -249,6 +282,154 @@ final class WindowZoom: ObservableObject {
         walk(window)
         return best?.0.pictureNow()
     }
+}
+
+// MARK: - The genie
+
+/// One pour between the Dock's icon and the window's place (global points).
+struct Genie: Equatable {
+    static let opens: TimeInterval = 0.5
+    static let closes: TimeInterval = 0.44
+    let id = UUID()
+    var icon: CGRect
+    var window: WindowZoomPlace
+    var opening: Bool
+}
+
+/// The picture as a stack of thin strips, each placed every frame: the rows nearest the icon lead
+/// into it and the rest follow down the funnel their edges make — a Mac's genie. Strips of one
+/// picture (`contentsRect`), so a frame moves layers and draws nothing.
+final class GenieView: UIView {
+    private static let rows = 160
+    private var strips: [CALayer] = []
+    /// The funnel's outline, smooth: the strips are cut to it (square-ended, their sides stepped).
+    private let outline = CAShapeLayer()
+    private var link: CADisplayLink?
+    private var run: Genie?
+    private var began: CFTimeInterval = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        for _ in 0..<Self.rows {
+            let l = CALayer()
+            l.contentsGravity = .resize
+            l.isHidden = true
+            layer.addSublayer(l)
+            strips.append(l)
+        }
+        layer.mask = outline
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ g: Genie?, image: UIImage?) {
+        guard let g, let cg = image?.cgImage else { stop(); return }
+        let fresh = run?.id != g.id
+        run = g
+        guard fresh else { return }
+        began = CACurrentMediaTime()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // What of the picture the window shows (it may be zoomed in): each strip a row of that.
+        let p = g.window.picture, c = g.window.clip.intersection(g.window.picture)
+        let u0 = (c.minX - p.minX) / max(1, p.width), uw = c.width / max(1, p.width)
+        let v0 = (c.minY - p.minY) / max(1, p.height), vh = c.height / max(1, p.height)
+        let n = CGFloat(Self.rows)
+        for (i, l) in strips.enumerated() {
+            l.contents = cg
+            l.contentsRect = CGRect(x: u0, y: v0 + vh * CGFloat(i) / n, width: uw, height: vh / n)
+        }
+        CATransaction.commit()
+        if link == nil {
+            let d = CADisplayLink(target: self, selector: #selector(step))
+            d.add(to: .main, forMode: .common)
+            link = d
+        }
+        step()
+    }
+
+    private func stop() {
+        link?.invalidate()
+        link = nil
+        run = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for l in strips { l.isHidden = true; l.contents = nil }
+        CATransaction.commit()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stop() }
+    }
+
+    private static func ease(_ t: CGFloat) -> CGFloat {
+        let x = min(1, max(0, t))
+        return x * x * (3 - 2 * x)
+    }
+
+    @objc private func step() {
+        guard let g = run else { return }
+        let length = g.opening ? Genie.opens : Genie.closes
+        let time = CGFloat(min(1, (CACurrentMediaTime() - began) / length))
+        // How far into the icon: opening runs the same pour backwards.
+        let t = g.opening ? 1 - time : time
+        let win = convert(g.window.clip.intersection(g.window.picture), from: nil)
+        let icon = convert(g.icon.insetBy(dx: g.icon.width * 0.18, dy: g.icon.height * 0.3), from: nil)
+        // The rows nearest the icon go first.
+        let below = icon.midY >= win.midY
+        let lag: CGFloat = 0.85
+        let n = Self.rows
+        var edges: [(y: CGFloat, x0: CGFloat, x1: CGFloat)] = []
+        edges.reserveCapacity(n + 1)
+        for i in 0...n {
+            let v = CGFloat(i) / CGFloat(n)
+            let near = below ? v : 1 - v
+            let p = t * (1 + lag) - (1 - near) * lag
+            // Sideways first (the funnel forms), then down it.
+            let side = Self.ease(p * 1.5)
+            let down = Self.ease((p - 0.12) / 0.88)
+            let wy = win.minY + v * win.height, iy = icon.minY + v * icon.height
+            // (A row past the icon — the window runs lower than the Dock — is drawn up into it
+            // as it narrows, so no thread of it is left hanging under the icon.)
+            edges.append((wy + (iy - wy) * (below == (wy > iy) ? side : down * down),
+                          win.minX + (icon.minX - win.minX) * side,
+                          win.maxX + (icon.maxX - win.maxX) * side))
+        }
+        // Appears out of the icon and is gone into it; opening, it hands over to the window.
+        let alpha = Float(Self.ease((1 - t) / 0.12) * (g.opening ? Self.ease((1 - time) / 0.14) : 1))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (i, l) in strips.enumerated() {
+            let a = edges[i], b = edges[i + 1]
+            let h = b.y - a.y
+            let x0 = min(a.x0, b.x0), x1 = max(a.x1, b.x1)
+            l.isHidden = h < 0.05 || x1 - x0 < 0.5
+            // (A hair of overlap: no seams between rows at fractional heights.)
+            l.frame = CGRect(x: x0, y: a.y, width: max(0, x1 - x0), height: max(0, h) + 0.6)
+            l.opacity = alpha
+        }
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: edges[0].x0, y: edges[0].y))
+        for e in edges.dropFirst() { path.addLine(to: CGPoint(x: e.x0, y: e.y)) }
+        for e in edges.reversed() { path.addLine(to: CGPoint(x: e.x1, y: e.y)) }
+        path.close()
+        outline.frame = bounds
+        outline.path = path.cgPath
+        CATransaction.commit()
+        if time >= 1 {
+            link?.invalidate()
+            link = nil
+        }
+    }
+}
+
+struct GenieFlight: UIViewRepresentable {
+    var genie: Genie?
+    var image: UIImage?
+    func makeUIView(context: Context) -> GenieView { GenieView() }
+    func updateUIView(_ v: GenieView, context: Context) { v.show(genie, image: image) }
 }
 
 /// Where the Duo's window in hand sits on the screen (the half's viewer, in global points): full
@@ -406,6 +587,9 @@ struct WindowZoomFlight: View {
                     .shadow(color: .black.opacity(0.16 * p.opacity), radius: 14, y: 5)
                     .offset(x: p.clip.minX - origin.x, y: p.clip.minY - origin.y)
                     .opacity(p.opacity)
+            }
+            if zoom.genie != nil {
+                GenieFlight(genie: zoom.genie, image: zoom.image)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
