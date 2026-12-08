@@ -86,6 +86,8 @@ final class MicHardware: @unchecked Sendable {
         // Set again after the Mac's sound had the session as `.playback` (MacAudioPlayer).
         guard !configured || AVAudioSession.sharedInstance().category != .record else { return }
         try AVAudioSession.sharedInstance().setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
+        // The "it can hear you now" tick lands once the session is the mic's.
+        try? AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
         configured = true
     }
 

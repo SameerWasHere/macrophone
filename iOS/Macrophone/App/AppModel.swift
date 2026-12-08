@@ -768,6 +768,8 @@ final class AppModel: ObservableObject {
             try await recorder.start(language: settings.language,
                                      contextualStrings: settings.dictionary,
                                      autoStopAfter: settings.autoStop ? settings.autoStopDelay : nil)
+            // The mic can hear now (0.4–0.6 s after the press): a second, lighter tick says go.
+            if recorder.phase == .recording { Haptics.press() }
             if level != .off { Cleaner.prewarm(level: level, dictionary: settings.dictionary) }
         } catch let e as Recorder.StartError {
             startError = e

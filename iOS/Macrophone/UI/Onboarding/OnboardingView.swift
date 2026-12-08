@@ -300,7 +300,7 @@ private struct OnboardingTest: View {
                 // off at a large text size (the page scrolls).
                 let slot: CGFloat = short ? 40 : compact ? 88 : 110
                 if recording || model.processing || recorder.phase == .finishing {
-                    LiveWords(words: recorder.words, listening: recording)
+                    LiveWords(words: recorder.words, listening: recording, micOpen: recorder.phase != .starting)
                         .frame(height: slot)
                 } else if let item = model.latest, worked {
                     Text(item.dictation.text)

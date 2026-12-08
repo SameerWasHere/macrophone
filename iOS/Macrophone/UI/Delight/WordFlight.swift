@@ -41,11 +41,25 @@ struct WordFlightLayer: View {
         var parts: [String] { words.split(separator: " ").map(String.init) }
     }
 
-    /// Where a flight ended: the ring and the spray, and the window's edge if it went into one.
+    /// Where a flight ended: the ring and the spray at a Dock icon; a window answers with its
+    /// own light instead, on its real outline.
     struct Burst: Equatable {
         var id: UUID
         var at: CGPoint
         var window: CGRect?
+        var corner: CGFloat = 18
+    }
+
+    /// The window the words go into, as it really is on screen this moment: what shows of its
+    /// picture, and its corner (Dec 8 2026, Sameer: "it doesn't always keep track of what the
+    /// window's parameters are" — the light was drawn round the whole area the window sits in).
+    private var windowNow: (rect: CGRect, corner: CGFloat)? {
+        guard let window, window.width > 40, window.height > 40 else { return nil }
+        if let real = WindowZoom.viewerPlace(in: window) {
+            let shown = real.clip.intersection(real.picture)
+            if shown.width > 40, shown.height > 40 { return (shown, real.corner) }
+        }
+        return (window, 18)
     }
 
     static let duration = 0.72
@@ -72,9 +86,14 @@ struct WordFlightLayer: View {
                 }
                 if let b = burst {
                     let origin = g.frame(in: .global).origin
-                    LandingBurst(at: CGPoint(x: b.at.x - origin.x, y: b.at.y - origin.y),
-                                 window: b.window?.offsetBy(dx: -origin.x, dy: -origin.y))
-                        .id(b.id)
+                    if let w = b.window {
+                        WindowAnswer(rect: w.offsetBy(dx: -origin.x, dy: -origin.y), corner: b.corner,
+                                     from: CGPoint(x: b.at.x - origin.x, y: b.at.y - origin.y))
+                            .id(b.id)
+                    } else {
+                        LandingBurst(at: CGPoint(x: b.at.x - origin.x, y: b.at.y - origin.y))
+                            .id(b.id)
+                    }
                 }
             }
             .frame(width: g.size.width, height: g.size.height)
@@ -121,6 +140,18 @@ struct WordFlightLayer: View {
             return
         }
         let w = Delight.shared.wordsFrame
+        // Written over the window itself: nothing flies. The words sink into it where they are
+        // (`SinkIntoWindow`, the view's own leaving) and the window answers as they arrive.
+        if let win = windowNow, win.rect.intersects(w) {
+            let id = l.id
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                guard delight.leaving?.id == id else { return }
+                land(id: id, at: to.point)
+                delight.flightArrived()
+            }
+            return
+        }
         // From the transcript's first line, where the words were.
         let from = CGPoint(x: w.minX + min(w.width / 2, 110), y: w.minY + 18)
         // Down first, then curving in over the icon (a window going into the Dock) — never out
@@ -150,9 +181,11 @@ struct WordFlightLayer: View {
     /// The landing: a ring and a spray of dots where they went in, gone in half a second.
     private func land(id: UUID, at p: CGPoint) {
         var t = Transaction(); t.disablesAnimations = true
-        withTransaction(t) { burst = Burst(id: id, at: p, window: window.flatMap { $0.width > 40 && $0.height > 40 ? $0 : nil }) }
+        // (Measured now, not when they left: the window may have settled since.)
+        let win = windowNow
+        withTransaction(t) { burst = Burst(id: id, at: p, window: win?.rect, corner: win?.corner ?? 18) }
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 650_000_000)
+            try? await Task.sleep(nanoseconds: win != nil ? 1_150_000_000 : 650_000_000)
             if burst?.id == id { burst = nil }
         }
     }
@@ -160,8 +193,8 @@ struct WordFlightLayer: View {
     /// Where they go: into the window showing, else into the pick's icon on the Dock (only when
     /// that's where they're going, and the icon is on screen).
     private func destination(for l: Delight.Leaving) -> (point: CGPoint, scale: CGFloat)? {
-        if let window, window.width > 40, window.height > 40 {
-            return (CGPoint(x: window.midX, y: window.minY + window.height * 0.45), 0.55)
+        if let w = windowNow?.rect {
+            return (CGPoint(x: w.midX, y: w.minY + w.height * 0.45), 0.55)
         }
         guard l.target == nil || l.target == selection, let icon = DockSpot.shared.pick, Self.onScreen(icon), icon.width > 4 else { return nil }
         return (CGPoint(x: icon.midX, y: icon.midY), 0.16)
@@ -245,25 +278,93 @@ private struct DotTail: Shape {
     }
 }
 
-/// Where the words went in: a ring opens and goes, a spray of dots leaves it, and a window they
-/// went into lights round its edge.
+/// The window takes the words (Dec 8 2026, Sameer: "smoother, cooler looking, more refined" — it
+/// was a ring, a spray of dots and a flash round the whole area). One quiet answer on the
+/// window's own outline: a soft wave of light opens from where they went in and washes out to
+/// its edges, and the edge itself glows up and lets go.
+private struct WindowAnswer: View {
+    var rect: CGRect
+    var corner: CGFloat
+    var from: CGPoint
+    @State private var wave = false
+    @State private var lit = false
+    @State private var gone = false
+
+    var body: some View {
+        let colors = MacOSLook.intelligence
+        let ring = AngularGradient(colors: colors + [colors[0]], center: .center)
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        // Far enough to pass the furthest corner.
+        let reach = 2 * max(hypot(from.x - rect.minX, from.y - rect.minY), hypot(from.x - rect.maxX, from.y - rect.maxY),
+                            hypot(from.x - rect.minX, from.y - rect.maxY), hypot(from.x - rect.maxX, from.y - rect.minY))
+        ZStack {
+            // The wave, kept inside the window.
+            Wave(t: wave ? 1 : 0, reach: reach, ring: ring)
+                .position(from)
+                .mask { shape.frame(width: rect.width, height: rect.height).position(x: rect.midX, y: rect.midY) }
+            // The edge: a soft glow and a fine line, on the window's real outline.
+            ZStack {
+                shape.strokeBorder(ring, lineWidth: 5).blur(radius: 7).opacity(0.75)
+                shape.strokeBorder(ring, lineWidth: 1.5)
+            }
+            .frame(width: rect.width, height: rect.height)
+            .position(x: rect.midX, y: rect.midY)
+            .opacity(gone ? 0 : lit ? 1 : 0)
+        }
+        .onAppear {
+            withAnimation(.timingCurve(0.2, 0.7, 0.3, 1, duration: 0.85)) { wave = true }
+            withAnimation(.easeOut(duration: 0.16)) { lit = true }
+            withAnimation(.easeInOut(duration: 0.7).delay(0.28)) { gone = true }
+        }
+    }
+}
+
+/// The wave itself: a soft band of light whose radius grows (its softness stays the same from
+/// the first frame — scaled up from small it began as a hard thin ring).
+private struct Wave: View, Animatable {
+    var t: CGFloat
+    var reach: CGFloat
+    var ring: AngularGradient
+
+    var animatableData: CGFloat {
+        get { t }
+        set { t = newValue }
+    }
+
+    var body: some View {
+        let d = max(60, reach * 1.08 * t)
+        Circle()
+            .strokeBorder(ring, lineWidth: min(34, d / 2))
+            .frame(width: d, height: d)
+            .blur(radius: 20)
+            .opacity(0.55 * Double(1 - t) * Double(min(1, t / 0.08)))
+            .frame(width: 1, height: 1)
+    }
+}
+
+/// The words written over a window, leaving: they draw together toward it, soften and are gone —
+/// into the window, not off the screen.
+struct SinkIntoWindow: ViewModifier {
+    var amount: CGFloat
+    var anchor = UnitPoint(x: 0.5, y: 0.45)
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(1 - 0.5 * amount, anchor: anchor)
+            .blur(radius: 7 * amount)
+            .opacity(1 - Double(amount))
+    }
+}
+
+/// Where the words went in at a Dock icon: a ring opens and goes, a spray of dots leaves it.
 private struct LandingBurst: View {
     var at: CGPoint
-    var window: CGRect?
     @State private var go = false
 
     var body: some View {
         let colors = MacOSLook.intelligence
-        let far: CGFloat = window != nil ? 46 : 26
+        let far: CGFloat = 26
         ZStack {
-            if let w = window {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(AngularGradient(colors: colors + [colors[0]], center: .center), lineWidth: 2.5)
-                    .blur(radius: 1)
-                    .frame(width: w.width, height: w.height)
-                    .position(x: w.midX, y: w.midY)
-                    .opacity(go ? 0 : 0.85)
-            }
             Circle()
                 .strokeBorder(AngularGradient(colors: colors + [colors[0]], center: .center), lineWidth: 2)
                 .frame(width: 28, height: 28)

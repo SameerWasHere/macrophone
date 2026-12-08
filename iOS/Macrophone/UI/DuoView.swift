@@ -800,9 +800,7 @@ struct DuoFullScreen: View {
                 .overlay {
                     // The words over the whole picture, darkened (Dec 8 2026; a card at its foot before).
                     if main.showLiveWords {
-                        WordsOverWindow(main: main, corner: 0)
-                            .padding(.top, top)
-                            .transition(main.reduceMotion ? .opacity : .asymmetric(insertion: .opacity, removal: .scale(scale: 0.84).combined(with: .opacity)))
+                        main.wordsOverWindow(corner: 0, inset: EdgeInsets(top: top, leading: 0, bottom: 0, trailing: 0))
                     }
                 }
                 .overlay {
@@ -1223,9 +1221,7 @@ struct DuoMacHalf: View {
             // (it was "scrunched up in this small area", worst on the Duo).
             .overlay {
                 if main.showLiveWords {
-                    WordsOverWindow(main: main, corner: corner)
-                        .padding(bezel)
-                        .transition(main.reduceMotion ? .opacity : .asymmetric(insertion: .opacity, removal: .scale(scale: 0.84).combined(with: .opacity)))
+                    main.wordsOverWindow(corner: corner, inset: EdgeInsets(top: bezel, leading: bezel, bottom: bezel, trailing: bezel))
                 }
             }
             .animation(Motion.pick(Motion.settle, reduce: main.reduceMotion), value: main.showLiveWords)

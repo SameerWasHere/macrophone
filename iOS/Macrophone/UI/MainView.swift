@@ -483,10 +483,8 @@ struct MainView: View {
                         // into the window"): the window stays where it is, darkened, and its
                         // whole area is the words'. (It had stepped aside for them, a strip of
                         // its foot left above them.) Sent, they sink into it.
-                        WordsOverWindow(main: self, cardInline: !laysOutKeyboard)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 4)
-                            .transition(reduceMotion ? .opacity : .asymmetric(insertion: .opacity, removal: .scale(scale: 0.84).combined(with: .opacity)))
+                        wordsOverWindow(corner: 22, cardInline: !laysOutKeyboard,
+                                        inset: EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
                     } else if showLiveWords {
                         transcriptArea
                             .transition(isCover && !reduceMotion ? .handoffAfter : .opacity)
@@ -1024,6 +1022,26 @@ struct MainView: View {
         .padding(.horizontal, -4)
     }
 
+    /// The words written over a window: the darkened glass, which only lifts, and the words on
+    /// it, which sink into the window as they go (two views, a transition each).
+    /// (The padding is each view's own: a modifier round the pair would make them one view, with
+    /// one transition.)
+    @ViewBuilder func wordsOverWindow(corner: CGFloat, cardInline: Bool = true, inset: EdgeInsets) -> some View {
+        WordsVeil(corner: corner)
+            .padding(inset)
+            // (Leaving, a view in a ZStack drops behind its siblings unless it says where it
+            // is: the window covered the whole of this going.)
+            .zIndex(5)
+            .transition(.opacity.animation(.easeInOut(duration: 0.3)))
+        WordsOverWindow(main: self, corner: corner, cardInline: cardInline)
+            .padding(inset)
+            .zIndex(6)
+            .transition(reduceMotion ? .opacity : .asymmetric(
+                insertion: .opacity,
+                removal: .modifier(active: SinkIntoWindow(amount: 1), identity: SinkIntoWindow(amount: 0))
+                    .animation(.timingCurve(0.5, 0, 0.75, 0.6, duration: 0.3))))
+    }
+
     // MARK: While the mic is open: the transcript takes the whole area
 
     var transcriptArea: some View {
@@ -1031,7 +1049,7 @@ struct MainView: View {
             DestinationLine(words: recorder.words)
                 .padding(.horizontal, Space.text)
                 .padding(.top, 14)
-            LiveWords(words: recorder.words, listening: isRecording, cardInline: !laysOutKeyboard)
+            LiveWords(words: recorder.words, listening: isRecording, micOpen: recorder.phase != .starting, cardInline: !laysOutKeyboard)
                 .padding(.horizontal, Space.text)
                 .padding(.top, 8)
                 // Where the words were, for their flight out (`WordFlightLayer`).
@@ -1267,12 +1285,11 @@ struct WordsOverWindow: View {
     var cardInline = true
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
         VStack(spacing: 0) {
             DestinationLine(words: main.recorder.words)
                 .padding(.horizontal, 20)
                 .padding(.top, 16)
-            LiveWords(words: main.recorder.words, listening: main.isRecording, cardInline: cardInline)
+            LiveWords(words: main.recorder.words, listening: main.isRecording, micOpen: main.recorder.phase != .starting, cardInline: cardInline)
                 .padding(.horizontal, 20)
                 .padding(.top, 6)
                 .padding(.bottom, 12)
@@ -1282,15 +1299,51 @@ struct WordsOverWindow: View {
                 .clipped()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background {
-            shape.fill(.ultraThinMaterial)
-                .overlay(shape.fill(Color.black.opacity(0.38)))
-                .contentShape(Rectangle())
-                .onTapGesture {}
-                .accessibilityHidden(true)
-        }
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// The darkened glass over the window while the words are written across it (it takes the
+/// touches meant for the window under it).
+struct WordsVeil: View {
+    var corner: CGFloat = 22
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        shape.fill(.ultraThinMaterial)
+            .overlay(shape.fill(Color.black.opacity(0.38)))
+            .contentShape(Rectangle())
+            .onTapGesture {}
+            .accessibilityHidden(true)
+            .environment(\.colorScheme, .dark)
+    }
+}
+
+/// "Listening", the moment the mic can really hear: an ember dot lands and breathes beside it.
+struct ListeningCue: View {
+    var still = false
+    @State private var landed = false
+    @State private var breathe = false
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Circle().fill(Light.ember)
+                .frame(width: 9, height: 9)
+                .scaleEffect(landed ? (breathe ? 1.25 : 0.9) : 0.2)
+                .shadow(color: Light.ember.opacity(breathe ? 0.7 : 0.25), radius: breathe ? 7 : 3)
+            Text("Listening")
+                .font(.serif(.title2))
+                .foregroundStyle(Ink.secondary)
+        }
+        .opacity(landed ? 1 : 0)
+        .offset(x: landed ? 0 : -6)
+        .accessibilityLabel("Listening")
+        .onAppear {
+            if still { landed = true; return }
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.6)) { landed = true }
+            withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true).delay(0.3)) { breathe = true }
+        }
     }
 }
 
@@ -1298,6 +1351,10 @@ struct LiveWords: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject var words: LiveTranscript
     var listening: Bool
+    /// The mic is really open (false in the moment after the press while iOS hands it over):
+    /// only then does it say it's listening (Dec 8 2026, Sameer: the first words were being
+    /// said before it could hear them).
+    var micOpen = true
     /// The fix card under the words (false: the screen draws it on the keyboard itself — the
     /// regular iPhone, `MainView.phoneBody`).
     var cardInline = true
@@ -1323,6 +1380,9 @@ struct LiveWords: View {
                     ZStack(alignment: .topLeading) {
                         TimelineView(.animation(minimumInterval: 1.0 / 40, paused: !fading)) { clock in
                             page(label(built, parts: parts, now: clock.date))
+                        }
+                        .overlay(alignment: .topLeading) {
+                            if parts.isEmpty, listening, micOpen { ListeningCue(still: reduceMotion) }
                         }
                         // Cleanup at work: a light passes over the words while it thinks…
                         .modifier(PolishShimmer(on: words.polishing && words.cleaned == nil && !reduceMotion))
@@ -1448,7 +1508,7 @@ struct LiveWords: View {
     /// One Text (one layout pass). A word that has just arrived fades in: for those few, this
     /// frame's colour (and no link yet — a link draws in the tint, whatever its colour).
     private func label(_ built: Built, parts: LiveTranscript.Parts, now: Date) -> Text {
-        if parts.isEmpty { return Text(listening ? "Listening…" : " ").foregroundStyle(Ink.tertiary) }
+        if parts.isEmpty { return Text(" ") }
         var text = built.text
         for i in ages.young(now: now) where i < built.spans.count {
             let s = built.spans[i]
