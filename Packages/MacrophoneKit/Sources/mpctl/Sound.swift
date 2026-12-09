@@ -69,7 +69,7 @@ final class SoundListener: @unchecked Sendable {
     private var decodeMicros: [Int] = []
 
     init(remote: Bool) {
-        jitter = SoundJitter(target: MacSound.targetFrames(remote: remote), ceiling: MacSound.ceilingFrames(remote: remote))
+        jitter = MacSound.jitter(remote: remote)
     }
 
     func start() {
@@ -100,7 +100,7 @@ final class SoundListener: @unchecked Sendable {
         guard let samples = decoder?.decode(p) else { return }
         decodeMicros.append(Int((DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1000))
         let held = jitter.buffered
-        jitter.push(samples, seq: p.seq, stream: p.stream, sampleTime: p.sampleTime)
+        jitter.push(samples, seq: p.seq, stream: p.stream, sampleTime: p.sampleTime, at: ProcessInfo.processInfo.systemUptime)
         bytes += p.packets.reduce(0) { $0 + $1.count }
         bitrate = p.bitrate
         codec = p.codec.rawValue
@@ -117,8 +117,7 @@ final class SoundListener: @unchecked Sendable {
         let s = jitter.stats
         let d = decodeMicros.sorted()
         stdout("SOUND \(s.packets) packets (\(codec), \(bitrate / 1000) kbps asked, \(Int(Double(bytes * 8) / max(seconds, 1) / 1000)) kbps sent)"
-               + " · latency \(latency.summary) · underruns \(s.underruns) · late \(s.late) · trimmed \(s.trimmedFrames * 1000 / MacSound.sampleRate) ms"
-               + " · gaps \(s.gaps) · resyncs \(s.resyncs) · decode median \(d.isEmpty ? 0 : d[d.count / 2]) µs")
+               + " · latency \(latency.summary) · \(s.summary) · decode median \(d.isEmpty ? 0 : d[d.count / 2]) µs")
         return s.packets
     }
 }

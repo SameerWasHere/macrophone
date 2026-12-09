@@ -32,6 +32,7 @@ import MacrophoneKit
 //   mpctl watch --swipe 0.3 [--flick 1500]    # a swipe as the phone sends it: a gesture, then the coast after a flick
 //   mpctl put-file <path> [--downloads] [--target …]   # a photo or file as the phone sends it (serve --save-to DIR writes it there)
 //   mpctl watch --sound --features video,sound   # Sound on: the tone `serve` sends, decoded and measured (latency, underruns)
+//   mpctl watch --sound --sound-home …        # the home buffer even over `relay` (which counts as away): a stalling home link
 //   mpctl serve --sound-gap 2                 # the tone pauses for 2 s after 3 s (a gap, not an underrun)
 //   mpctl relay --listen 47915 --to 127.0.0.1:47917 [--loss 0.02] [--rtt 80] [--seed 1]
 //              a link that loses packets (Lossy.swift): what TCP does with a lost segment — it and
@@ -1172,7 +1173,7 @@ func run() async -> Int32 {
         // --sound: Sound on, as the phone's toggle does (to a Mac that names it), and the tone measured.
         var listener: SoundListener?
         if has("--sound") {
-            let l = SoundListener(remote: client.isRemote)
+            let l = SoundListener(remote: client.isRemote && !has("--sound-home"))
             client.onMacAudio = { l.receive($0) }
             l.start()
             listener = l

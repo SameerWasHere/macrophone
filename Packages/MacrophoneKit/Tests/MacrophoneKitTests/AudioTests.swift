@@ -63,6 +63,12 @@ final class AudioWireTests: XCTestCase {
         // 60–120 ms held before playing.
         XCTAssertTrue((60...120).contains(MacSound.targetFrames(remote: false) * 1000 / MacSound.sampleRate))
         XCTAssertTrue((60...120).contains(MacSound.targetFrames(remote: true) * 1000 / MacSound.sampleRate))
+        // … and at most 80 ms more on a link that stalls.
+        let home = MacSound.jitter(remote: false), away = MacSound.jitter(remote: true)
+        XCTAssertEqual(home.floor, MacSound.targetFrames(remote: false))
+        XCTAssertLessThanOrEqual((home.cap - home.floor) * 1000 / MacSound.sampleRate, 60)
+        XCTAssertLessThanOrEqual((away.cap - away.floor) * 1000 / MacSound.sampleRate, 80)
+        XCTAssertGreaterThan(home.ceiling, home.cap)
     }
 }
 
@@ -136,8 +142,13 @@ final class SoundJitterTests: XCTestCase {
         XCTAssertTrue(j.playing)
         let (n, out) = pull(&j, 256)
         XCTAssertEqual(n, 256)
-        XCTAssertTrue(out.allSatisfy { $0 == 0.5 })
+        // It comes in over 4 ms (no hard start), then plays as it is.
+        XCTAssertEqual(out[0], 0.5 / 192, accuracy: 0.0001)
+        XCTAssertTrue(zip(out, out.dropFirst(2)).allSatisfy { $0 <= $1 }, "rising")
+        XCTAssertTrue(out.suffix(100).allSatisfy { $0 == 0.5 })
         XCTAssertEqual(j.buffered, 3 * fpp - 256)
+        let (_, next) = pull(&j, 256)
+        XCTAssertTrue(next.allSatisfy { $0 == 0.5 })
     }
 
     func testRunningDryIsAnUnderrunThenItRefills() {
@@ -164,15 +175,106 @@ final class SoundJitterTests: XCTestCase {
         XCTAssertEqual(j.stats.underruns, 0)
     }
 
-    func testABurstDropsTheOldestInsteadOfDrifting() {
+    func testALongStallsBurstSkipsAheadInsteadOfDrifting() {
         var j = SoundJitter(target: 2 * fpp, ceiling: 4 * fpp)
-        for s in 1...10 { j.push(packet(Float(s) / 10), seq: s, stream: 1, sampleTime: Int64((s - 1) * fpp)) }
-        XCTAssertLessThanOrEqual(j.buffered, 4 * fpp)
-        XCTAssertGreaterThan(j.stats.trimmedFrames, 0)
-        // What plays is the newest: packet 10's value is at the end, the first ones are gone.
-        let (_, out) = pull(&j, j.buffered)
+        for s in 1...2 { j.push(packet(0.5), seq: s, stream: 1, sampleTime: Int64((s - 1) * fpp)) }
+        let (_, start) = pull(&j, 400)
+        XCTAssertEqual(start.last, 0.5)
+        // A long stall's burst, all at once: eight more packets, the last two another sound.
+        for s in 3...10 { j.push(packet(s < 9 ? 0.5 : 1), seq: s, stream: 1, sampleTime: Int64((s - 1) * fpp)) }
+        XCTAssertEqual(j.stats.trimmedFrames, 0)
+        // Past the ceiling: what plays fades out, the pile is skipped, the newest fades in.
+        let (_, out) = pull(&j, 1024)
+        XCTAssertEqual(j.stats.trimmedFrames, 10 * fpp - 400 - 2 * fpp)
+        XCTAssertLessThanOrEqual(j.buffered, 2 * fpp)
+        XCTAssertEqual(out[0], 0.5, accuracy: 0.01)
+        XCTAssertTrue(out.contains(0), "faded to nothing at the skip")
         XCTAssertEqual(out.last, 1.0)
-        XCTAssertFalse(out.contains(0.1))
+        XCTAssertFalse(zip(out, out.dropFirst(2)).contains { abs($1 - $0) > 0.01 }, "no step anywhere")
+        XCTAssertEqual(j.stats.underruns, 0)
+        // What plays after is the newest (packets 9 and 10), in full.
+        let (_, rest) = pull(&j, 600)
+        XCTAssertTrue(rest.allSatisfy { $0 == 1 })
+    }
+
+    func testRunningDryFadesOutAndComesBackFadedIn() {
+        var j = SoundJitter(target: fpp, ceiling: 4 * fpp)
+        j.push(packet(), seq: 1, stream: 1, sampleTime: 0)
+        let (n, out) = pull(&j, fpp + 100)
+        XCTAssertEqual(n, fpp)
+        let left = stride(from: 0, to: out.count, by: 2).map { out[$0] }
+        // In over 4 ms, out over the last 4 ms, never a step.
+        XCTAssertEqual(left[400], 0.5)
+        XCTAssertLessThan(left[fpp - 1], 0.01)
+        XCTAssertFalse(zip(left, left.dropFirst()).contains { abs($1 - $0) > 0.01 })
+        j.push(packet(), seq: 2, stream: 1, sampleTime: Int64(fpp))
+        let (_, back) = pull(&j, 64)
+        XCTAssertLessThan(back[0], 0.01)
+    }
+
+    func testAnUnderrunInSilenceIsNotHeard() {
+        var j = SoundJitter(target: fpp, ceiling: 4 * fpp)
+        j.push(packet(0), seq: 1, stream: 1, sampleTime: 0)
+        _ = pull(&j, 2 * fpp)
+        XCTAssertEqual(j.stats.underruns, 1)
+        XCTAssertEqual(j.stats.heard, 0)
+        j.push(packet(0.3), seq: 2, stream: 1, sampleTime: Int64(fpp))
+        _ = pull(&j, 2 * fpp)
+        XCTAssertEqual(j.stats.underruns, 2)
+        XCTAssertEqual(j.stats.heard, 1)
+    }
+
+    func testTheCushionFollowsTheLinkAndComesBackDown() {
+        let ms = MacSound.sampleRate / 1000
+        var j = SoundJitter(target: 70 * ms, ceiling: 280 * ms, headroom: 60 * ms)
+        var seq = 0
+        func send(_ j: inout SoundJitter, at t: Double, late: Double = 0) {
+            seq += 1
+            j.push(packet(), seq: seq, stream: 1, sampleTime: Int64((seq - 1) * fpp), at: t + late)
+        }
+        // A stream starts a little deep (the Mac's capture settles a beat later).
+        var t = 0.0
+        send(&j, at: t)
+        XCTAssertEqual(j.target, 95 * ms)
+        // A calm link: back to the floor once the start is 10–20 s behind.
+        for _ in 0..<1100 { t += 0.02; send(&j, at: t); _ = pull(&j, fpp) }
+        XCTAssertEqual(j.target, 70 * ms)
+        // One packet 80 ms late: the cushion covers it, with a margin, at once …
+        t += 0.02
+        send(&j, at: t, late: 0.080)
+        XCTAssertEqual(j.target, 115 * ms)
+        // … never past the headroom …
+        t += 0.02
+        send(&j, at: t, late: 0.300)
+        XCTAssertEqual(j.target, 130 * ms)
+        XCTAssertEqual(j.stats.worstLateMs, 300)
+        XCTAssertEqual(j.stats.lateOver60, 2)
+        XCTAssertEqual(j.stats.lateOver120, 1)
+        // … and lets go again when the link has been calm.
+        for _ in 0..<1100 { t += 0.02; send(&j, at: t); _ = pull(&j, fpp) }
+        XCTAssertEqual(j.target, 70 * ms)
+        XCTAssertEqual(j.stats.peakTarget, 130 * ms)
+    }
+
+    func testOverTheCushionItPlaysATouchFasterUntilItIsBack() {
+        let ms = MacSound.sampleRate / 1000
+        var j = SoundJitter(target: 70 * ms, ceiling: 280 * ms)
+        // 160 ms at once (a stall's burst): nothing is thrown away …
+        for s in 1...8 { j.push(packet(), seq: s, stream: 1, sampleTime: Int64((s - 1) * fpp)) }
+        var seq = 8
+        var held: [Int] = []
+        for _ in 0..<500 {
+            seq += 1
+            j.push(packet(), seq: seq, stream: 1, sampleTime: Int64((seq - 1) * fpp))
+            _ = pull(&j, fpp)
+            held.append(j.buffered)
+        }
+        XCTAssertEqual(j.stats.trimmedFrames, 0)
+        XCTAssertEqual(j.stats.underruns, 0)
+        // … and ten seconds on it holds the cushion again (70 ms before a pull, 50 after), not 160.
+        XCTAssertEqual(held[0], 160 * ms, accuracy: 2 * ms)
+        XCTAssertLessThan(held.last!, 75 * ms)
+        XCTAssertGreaterThan(held.last!, 40 * ms)
     }
 
     func testLateAndOldPacketsAreDropped() {
@@ -197,7 +299,7 @@ final class SoundJitterTests: XCTestCase {
     }
 
     func testTheRingWrapsWithoutLosingOrder() {
-        var j = SoundJitter(target: fpp, ceiling: 3 * fpp)
+        var j = SoundJitter(target: 2 * fpp, ceiling: 4 * fpp)
         var next: Float = 0
         var heard: [Float] = []
         for s in 1...200 {
@@ -207,7 +309,9 @@ final class SoundJitterTests: XCTestCase {
             let (_, out) = pull(&j, fpp)
             heard += stride(from: 0, to: out.count, by: 2).map { out[$0] }
         }
-        let played = heard.drop { $0 == 0 }
+        // (After the silence it held for, and the 4 ms it came in over.)
+        let played = heard.drop { $0 == 0 }.dropFirst(192)
+        XCTAssertGreaterThan(played.count, 190 * fpp)
         XCTAssertTrue(zip(played, played.dropFirst()).allSatisfy { $1 == $0 + 1 }, "in order across the wrap")
         XCTAssertEqual(j.stats.underruns, 0)
     }

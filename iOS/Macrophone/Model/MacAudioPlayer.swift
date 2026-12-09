@@ -156,10 +156,14 @@ final class SoundCore: @unchecked Sendable {
     private let queue = DispatchQueue(label: "macrophone.mac-sound", qos: .userInteractive)
     private let lock = OSAllocatedUnfairLock()
     // Guarded by `lock`:
-    private var jitter = SoundJitter(target: MacSound.targetFrames(remote: false), ceiling: MacSound.ceilingFrames(remote: false))
+    private var jitter = MacSound.jitter(remote: false)
     private var active = false
     private var latency = SoundLatency()
     private var outputDelay = 0.0
+    /// When the output last asked for frames, and when it was last started again (uptime, ns).
+    private var pulledAt: UInt64 = 0
+    private var revivedAt: UInt64 = 0
+    private var revivals = 0
     // The link's queue only:
     private var decoder: MacAudioDecoder?
     private var decoderStream: UInt32?
@@ -167,6 +171,7 @@ final class SoundCore: @unchecked Sendable {
     private var bytes = 0
     // `queue` only:
     private var engine: AVAudioEngine?
+    private var source: AVAudioSourceNode?
     private var startedAt = Date()
     private var observers: [NSObjectProtocol] = []
     /// Interleaved frames the output copies out of the buffer (the audio thread only).
@@ -202,9 +207,12 @@ final class SoundCore: @unchecked Sendable {
         }
         let engine = self.engine ?? makeEngine()
         lock.withLock {
-            jitter = SoundJitter(target: MacSound.targetFrames(remote: remote), ceiling: MacSound.ceilingFrames(remote: remote))
+            jitter = MacSound.jitter(remote: remote)
             latency = SoundLatency()
             outputDelay = session.outputLatency + session.ioBufferDuration
+            pulledAt = DispatchTime.now().uptimeNanoseconds
+            revivedAt = pulledAt
+            revivals = 0
             active = true
         }
         decodeMicros = []
@@ -220,8 +228,8 @@ final class SoundCore: @unchecked Sendable {
 
     private func stopNow(deactivate: Bool) {
         engine?.stop()
-        let (stats, summary, count) = lock.withLock { () -> (SoundJitter.Stats, String, Int) in
-            let r = (jitter.stats, latency.summary, latency.count)
+        let (stats, summary, count, revivals) = lock.withLock { () -> (SoundJitter.Stats, String, Int, Int) in
+            let r = (jitter.stats, latency.summary, latency.count, self.revivals)
             jitter.reset()
             return r
         }
@@ -229,8 +237,7 @@ final class SoundCore: @unchecked Sendable {
             let d = decodeMicros.sorted()
             let seconds = max(1, Date().timeIntervalSince(startedAt))
             log?.add("sound: \(stats.packets) packets, \(Int(Double(bytes * 8) / seconds / 1000)) kbps · latency estimate \(summary) · "
-                     + "underruns \(stats.underruns) · late \(stats.late) · trimmed \(stats.trimmedFrames * 1000 / MacSound.sampleRate) ms · "
-                     + "gaps \(stats.gaps) · resyncs \(stats.resyncs) · decode median \(d.isEmpty ? 0 : d[d.count / 2]) µs")
+                     + "\(stats.summary) · output restarts \(revivals) · decode median \(d.isEmpty ? 0 : d[d.count / 2]) µs")
         }
         // Let the session go only when it's still this one (the mic's recorder may have it now).
         if deactivate, AVAudioSession.sharedInstance().category == .playback {
@@ -248,6 +255,7 @@ final class SoundCore: @unchecked Sendable {
         engine.attach(source)
         engine.connect(source, to: engine.mainMixerNode, format: format)
         self.engine = engine
+        self.source = source
         let nc = NotificationCenter.default
         // A route change (headphones, a call) rebuilds the output: start again if still wanted.
         observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
@@ -260,12 +268,57 @@ final class SoundCore: @unchecked Sendable {
         return engine
     }
 
+    /// The output was rebuilt under it (a route change, an interruption's end): start again if
+    /// still wanted. (It used to give up when the session's category wasn't playback any more,
+    /// and try the engine once: either left the sound silent until the next window.)
     private func resumeIfWanted() {
-        guard lock.withLock({ active }), let engine, !engine.isRunning,
-              AVAudioSession.sharedInstance().category == .playback else { return }
-        lock.withLock { jitter.reset() }
-        try? AVAudioSession.sharedInstance().setActive(true)
-        try? engine.start()
+        guard lock.withLock({ active }), let engine, !engine.isRunning else { return }
+        revive(why: "rebuilt")
+    }
+
+    /// Dec 8 2026 — his phone's log: "16260 packets … trimmed 92755 ms". For the last 92 s of a
+    /// five-minute session every packet arrived and nothing played them: the output had stopped
+    /// asking (the session or the route changed under the engine) and nothing noticed. Now the
+    /// packets themselves keep watch: sound that's wanted, arriving, and not pulled for half a
+    /// second takes the session back and starts the output again — at once, then no more often
+    /// than every 2 s. The log says so, and in what state it found things (no audio, no names).
+    private func revive(why: String) {
+        guard lock.withLock({ active }), let engine else { return }
+        let session = AVAudioSession.sharedInstance()
+        let was = "session \(session.category == .playback ? "ours" : "not ours"), engine \(engine.isRunning ? "running" : "stopped")"
+        do {
+            // (The mic may have opened since this was asked for: then the session is its.)
+            guard lock.withLock({ active }) else { return }
+            if session.category != .playback || !session.categoryOptions.contains(.mixWithOthers) {
+                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            }
+            try session.setActive(true)
+            if engine.isRunning { engine.stop() }
+            // The output's format may be another now: the same source, connected again.
+            if let source {
+                let format = AVAudioFormat(standardFormatWithSampleRate: Double(MacSound.sampleRate), channels: AVAudioChannelCount(MacSound.channels))!
+                engine.disconnectNodeOutput(source)
+                engine.connect(source, to: engine.mainMixerNode, format: format)
+            }
+            engine.prepare()
+            try engine.start()
+            let n = lock.withLock { () -> Int in
+                jitter.reset()
+                outputDelay = session.outputLatency + session.ioBufferDuration
+                pulledAt = DispatchTime.now().uptimeNanoseconds
+                revivedAt = pulledAt
+                revivals += 1
+                return revivals
+            }
+            if n <= 5 { log?.add("sound: the output had stopped (\(why); \(was)) — started again") }
+        } catch {
+            let n = lock.withLock { () -> Int in
+                revivedAt = DispatchTime.now().uptimeNanoseconds
+                revivals += 1
+                return revivals
+            }
+            if n <= 5 { log?.add("sound: the output had stopped (\(why); \(was)) and didn't start again") }
+        }
     }
 
     /// The audio thread: frames out of the buffer, split into the output's two channels.
@@ -275,7 +328,10 @@ final class SoundCore: @unchecked Sendable {
         var done = 0
         while done < frames {
             let n = min(frames - done, 4096)
-            lock.withLock { _ = jitter.pull(into: scratch, frames: n) }
+            lock.withLock {
+                pulledAt = DispatchTime.now().uptimeNanoseconds
+                _ = jitter.pull(into: scratch, frames: n)
+            }
             for i in 0..<n {
                 left[done + i] = scratch[i * 2]
                 right[done + i] = scratch[i * 2 + 1]
@@ -298,17 +354,26 @@ final class SoundCore: @unchecked Sendable {
         guard let samples = decoder?.decode(p) else { return }
         if decodeMicros.count < 20_000 { decodeMicros.append(Int((DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1000)) }
         bytes += p.packets.reduce(0) { $0 + $1.count }
+        let now = DispatchTime.now().uptimeNanoseconds
+        var stopped = false
         let line: String? = lock.withLock {
             let held = jitter.buffered
-            jitter.push(samples, seq: p.seq, stream: p.stream, sampleTime: p.sampleTime)
+            jitter.push(samples, seq: p.seq, stream: p.stream, sampleTime: p.sampleTime, at: Double(now) / 1e9)
+            // Nothing has pulled for half a second while the sound arrives: the output stopped.
+            // (Tried every 2 s, then every 10: a phone call holds the output as long as it lasts.)
+            if active, now > pulledAt + 500_000_000, now > revivedAt + (revivals < 3 ? 2_000_000_000 : 10_000_000_000) {
+                revivedAt = now
+                stopped = true
+            }
             // The packet's first frame plays after what was held before it (the target, while filling).
             let buffered = jitter.playing ? held : max(held, jitter.target)
             latency.add(.init(mac: p.macDelay, wire: SoundLatency.wire(sentAt: p.sentAt, arrivedAt: arrived),
                               buffer: Double(buffered) / Double(MacSound.sampleRate), output: outputDelay))
             guard Self.timing, p.seq % 50 == 0 else { return nil }
             let s = jitter.stats
-            return "[sound] #\(p.seq) held \(jitter.buffered * 1000 / MacSound.sampleRate) ms · latency \(latency.summary) · underruns \(s.underruns) · late \(s.late) · gaps \(s.gaps)"
+            return "[sound] #\(p.seq) held \(jitter.buffered * 1000 / MacSound.sampleRate) ms of \(jitter.target * 1000 / MacSound.sampleRate) · latency \(latency.summary) · \(s.summary)"
         }
         if let line { print(line); fflush(stdout) }
+        if stopped { queue.async { self.revive(why: "nothing pulled") } }
     }
 }

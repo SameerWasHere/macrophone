@@ -91,9 +91,15 @@ final class MicHardware: @unchecked Sendable {
     /// app's sound (it would stop when the app opened, not at the tap) nor with Bluetooth audio
     /// connected (headphones would drop to their call mode): then the session opens at the tap,
     /// as before.
-    func ready(hold: Bool = false, note: (@Sendable (String) -> Void)? = nil) {
+    ///
+    /// `leave`: the Mac's sound has the session (`MacAudioPlayer`, `.playback`) — nothing of it is
+    /// touched, not even the category: setting `.record` under a playing output takes its route
+    /// away and the sound stops until the next window (Dec 8 2026). The tap sets it, as it always
+    /// has after the sound had the session.
+    func ready(hold: Bool = false, leave: Bool = false, note: (@Sendable (String) -> Void)? = nil) {
         queue.async {
-            self.wantsHold = hold
+            self.wantsHold = hold && !leave
+            if leave { return }
             guard hold, !self.engine.isRunning else { try? self.configure(); return }
             let session = AVAudioSession.sharedInstance()
             let bluetooth = session.currentRoute.outputs.contains {
@@ -696,7 +702,8 @@ final class Recorder: ObservableObject {
         // Nothing touches the hardware before he has allowed the mic (no prompt from here).
         if Self.micStatus == .granted {
             let log = self.log
-            hardware.ready(hold: micAhead && !(soundWanted?() ?? false)) { m in Task { @MainActor in log?.add(m) } }
+            let sound = soundWanted?() ?? false
+            hardware.ready(hold: micAhead && !sound, leave: sound && phase == .idle) { m in Task { @MainActor in log?.add(m) } }
         }
         guard #available(iOS 26.0, *), !Self.micOnly else { return }
         let log = self.log

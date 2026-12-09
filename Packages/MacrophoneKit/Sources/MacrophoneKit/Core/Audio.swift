@@ -46,11 +46,18 @@ public enum MacSound {
         }
     }
 
-    /// The jitter buffer: how much the phone holds before it plays (and plays back to after a
-    /// stall), and the most it lets build up before it drops the oldest. Away from home the path
-    /// is burstier, so it holds more.
+    /// The jitter buffer: how much the phone holds before it plays at the least, how much more
+    /// it may come to hold on a link that stalls (`headroomFrames` — the cushion follows what the
+    /// link has just done, and comes back down when it's calm), and the most it lets pile up before
+    /// it skips ahead (only after a long stall: anything less is caught up by playing a touch
+    /// faster). Away from home the path is burstier, so it holds more.
     public static func targetFrames(remote: Bool) -> Int { (remote ? 120 : 70) * sampleRate / 1000 }
-    public static func ceilingFrames(remote: Bool) -> Int { targetFrames(remote: remote) + 90 * sampleRate / 1000 }
+    public static func headroomFrames(remote: Bool) -> Int { (remote ? 80 : 60) * sampleRate / 1000 }
+    public static func ceilingFrames(remote: Bool) -> Int { targetFrames(remote: remote) + headroomFrames(remote: remote) + 150 * sampleRate / 1000 }
+    /// The phone's buffer for this path.
+    public static func jitter(remote: Bool) -> SoundJitter {
+        SoundJitter(target: targetFrames(remote: remote), ceiling: ceilingFrames(remote: remote), headroom: headroomFrames(remote: remote))
+    }
 
     /// Whether the Mac sends this phone its sound: only a phone that named the feature AND turned
     /// Sound on itself (`watchSound(true)`) — never by default, never because another phone did.
@@ -422,27 +429,64 @@ public struct TestTone: Sendable {
 
 /// What the phone holds between the wire and the speaker, pure: decoded frames are pushed as
 /// packets land and pulled by the output a few milliseconds at a time. It starts playing once it
-/// holds `target` frames; when it runs dry it plays silence and fills to `target` again (a resync);
-/// when it holds more than `ceiling` — a burst after a stall — it drops the oldest back to
-/// `target`, so the sound never drifts behind the picture. A packet older than one played is
-/// dropped; a new stream starts it over.
+/// holds `target` frames; when it runs dry it plays silence and fills to `target` again (a
+/// resync). A packet older than one played is dropped; a new stream starts it over.
+///
+/// Dec 8 2026 — Sameer's phone at home: "underruns 5 2 4 3 2 6 53 11 …" a session, with "late 0 ·
+/// gaps 0". Every packet came, in order; they came in bursts after short stalls on the link, and
+/// a fixed 70 ms ran dry under them. What was wrong, and what it does now:
+/// - **The cushion was fixed.** After each stall the buffer sat wherever the burst left it, and
+///   past +90 ms the oldest 90 ms were thrown away — a skip he could hear, and back to the thin
+///   cushion that had just failed. Now `target` follows the link: how late the latest packets came
+///   (against the earliest in the last half minute) plus a margin, between the floor it was given
+///   and `headroom` above it, falling back within 10–20 s of calm. It starts a little deep too —
+///   the Mac's capture settles some 20 ms later in a stream's first second.
+/// - **Getting back to the target never cuts.** Over it, the sound plays 1.5% faster until it's
+///   back; under it (the target just rose), 1.5% slower — nobody hears either. Only past `ceiling`
+///   (a stall of a quarter second or more) does it skip ahead, faded out and in.
+/// - **Running dry doesn't click.** The last 4 ms fade out as the buffer empties and the first
+///   4 ms fade in when it plays again; it was a hard stop and a hard start.
+/// - **The count says what was heard.** `underruns` is every time it ran dry; `heard` only those
+///   with sound playing (his Mac was silent through most of those sessions — "1 kbps").
 public struct SoundJitter: Sendable {
     public struct Stats: Sendable, Equatable {
         public var packets = 0
         /// Ran dry while audio was coming (not a gap the Mac marked).
         public var underruns = 0
-        /// Packets dropped as late (out of order, or older than what played), and frames dropped
-        /// to stay near the target after a burst.
+        /// … of those, with sound playing (not in silence): the ones a person hears.
+        public var heard = 0
+        /// Packets dropped as late (out of order, or older than what played), and frames skipped
+        /// to come back from a pile-up past the ceiling.
         public var late = 0
         public var trimmedFrames = 0
         /// The Mac had nothing to send for a while (the next packet says where it really is).
         public var gaps = 0
         /// Filled to the target again (after running dry, a gap, or a new stream).
         public var resyncs = 0
+        /// How the packets arrived: the latest one, in ms behind the earliest of the last half
+        /// minute, and how many came more than 60 and 120 ms behind (a stall on the link).
+        public var worstLateMs = 0
+        public var lateOver60 = 0
+        public var lateOver120 = 0
+        /// The most the cushion came to, in frames.
+        public var peakTarget = 0
         public init() {}
+
+        /// For the log line when the sound stops — numbers only: "underruns 3 (1 heard) · late 0 ·
+        /// trimmed 0 ms · gaps 0 · resyncs 3 · arrivals worst 84 ms late, 5 over 60 ms, 0 over
+        /// 120 ms · cushion up to 119 ms".
+        public var summary: String {
+            "underruns \(underruns) (\(heard) heard) · late \(late) · trimmed \(trimmedFrames * 1000 / MacSound.sampleRate) ms · "
+                + "gaps \(gaps) · resyncs \(resyncs) · arrivals worst \(worstLateMs) ms late, \(lateOver60) over 60 ms, \(lateOver120) over 120 ms · "
+                + "cushion up to \(peakTarget * 1000 / MacSound.sampleRate) ms"
+        }
     }
 
-    public let target: Int
+    /// The cushion now: what it fills to before playing, and plays back to.
+    public private(set) var target: Int
+    /// The least and the most the cushion may be.
+    public let floor: Int
+    public let cap: Int
     public let ceiling: Int
     public private(set) var stats = Stats()
     public private(set) var playing = false
@@ -455,12 +499,41 @@ public struct SoundJitter: Sendable {
     private var expected: Int64?
     /// It ran dry just now: if the next packet shows a gap, that was the Mac going quiet, not an underrun.
     private var dryPending = false
+    private var dryHeard = false
 
-    public init(target: Int, ceiling: Int) {
+    // The link, as the packets' arrivals show it (seconds).
+    private var baseNow = Double.infinity, baseBefore = Double.infinity, baseSince = 0.0
+    private var lateNow = 0.0, lateBefore = 0.0, lateSince = 0.0
+    private var timed = false
+    private static let baseWindow = 15.0
+    private static let lateWindow = 10.0
+    /// What the floor covers by itself: a packet's 20 ms, a pull, a little jitter.
+    private static let margin = 0.035
+    /// A stream starts as if it had just seen this much lateness (the capture settling).
+    private static let startLate = 0.060
+
+    // Playing: the read position between frames, the pace, the fade, the level.
+    private var frac = 0.0
+    private var speed = 1.0
+    private var gain: Float = 0
+    private var level = 0.0
+    private var skip = 0
+    /// The loudest sample of the last two packets (is anything playing?).
+    private var peakNow: Float = 0, peakBefore: Float = 0
+    private static let fade = 192
+    private static let step: Float = 1 / Float(fade)
+    private static let nudge = 0.015
+    private static let audible: Float = 0.0005
+
+    /// `headroom`: how far above `target` the cushion may rise on a link that stalls (0: fixed).
+    public init(target: Int, ceiling: Int, headroom: Int = 0) {
+        floor = target
+        cap = target + max(0, headroom)
         self.target = target
-        self.ceiling = max(ceiling, target)
-        capacity = max(ceiling, target) + MacSound.sampleRate / 2
+        self.ceiling = max(ceiling, cap)
+        capacity = max(ceiling, cap) + MacSound.sampleRate / 2
         ring = [Float](repeating: 0, count: capacity * MacSound.channels)
+        stats.peakTarget = target
     }
 
     /// Frames held.
@@ -468,9 +541,10 @@ public struct SoundJitter: Sendable {
 
     public enum Push: Equatable, Sendable { case accepted, late, restarted }
 
-    /// A packet's frames (interleaved stereo).
+    /// A packet's frames (interleaved stereo). `at`: when it arrived, in seconds on any steady
+    /// clock — what the cushion follows (nil: the cushion stays where it is).
     @discardableResult
-    public mutating func push(_ samples: [Float], seq: Int, stream: UInt32, sampleTime: Int64) -> Push {
+    public mutating func push(_ samples: [Float], seq: Int, stream: UInt32, sampleTime: Int64, at: Double? = nil) -> Push {
         var result = Push.accepted
         if self.stream != stream {
             if self.stream != nil { stats.resyncs += 1 }
@@ -478,6 +552,7 @@ public struct SoundJitter: Sendable {
             clear()
             lastSeq = 0
             expected = nil
+            forgetLink()
             result = .restarted
         } else if seq <= lastSeq {
             stats.late += 1
@@ -485,22 +560,61 @@ public struct SoundJitter: Sendable {
         }
         if let e = expected, sampleTime > e + Int64(MacSound.framesPerPacket / 2) {
             stats.gaps += 1
-            if dryPending { stats.underruns -= 1 }
+            if dryPending {
+                stats.underruns -= 1
+                if dryHeard { stats.heard -= 1 }
+            }
         }
         dryPending = false
         lastSeq = seq
         stats.packets += 1
         let frames = samples.count / MacSound.channels
         expected = sampleTime + Int64(frames)
+        if let at { arrived(at, sampleTime: sampleTime) }
+        peakBefore = peakNow
+        peakNow = samples.reduce(0) { max($0, abs($1)) }
         write(samples, frames: frames)
-        if count > ceiling {
-            let drop = count - target
-            readIndex = (readIndex + drop) % capacity
-            count -= drop
-            stats.trimmedFrames += drop
+        if !playing, count >= target {
+            playing = true
+            level = Double(count)
+            speed = 1
+            frac = 0
+            gain = 0
         }
-        if !playing, count >= target { playing = true }
         return result
+    }
+
+    /// How late this packet is against the earliest of the last half minute, and the cushion that
+    /// covers the latest of the last 10–20 s.
+    private mutating func arrived(_ at: Double, sampleTime: Int64) {
+        let offset = at - Double(sampleTime) / Double(MacSound.sampleRate)
+        if !timed {
+            timed = true
+            baseSince = at
+            lateSince = at
+            // (As the window before this one: it's let go 10 s in, unless the link has earned it.)
+            lateBefore = cap > floor ? Self.startLate : 0
+        }
+        if at - baseSince > Self.baseWindow { baseBefore = baseNow; baseNow = offset; baseSince = at }
+        baseNow = min(baseNow, offset)
+        let late = max(0, offset - min(baseNow, baseBefore))
+        if at - lateSince > Self.lateWindow { lateBefore = lateNow; lateNow = 0; lateSince = at }
+        lateNow = max(lateNow, late)
+        let ms = Int((late * 1000).rounded())
+        if ms > stats.worstLateMs { stats.worstLateMs = ms }
+        if late > 0.060 { stats.lateOver60 += 1 }
+        if late > 0.120 { stats.lateOver120 += 1 }
+        guard cap > floor else { return }
+        let wanted = Int(((max(lateNow, lateBefore) + Self.margin) * Double(MacSound.sampleRate)).rounded())
+        target = min(cap, max(floor, wanted))
+        if target > stats.peakTarget { stats.peakTarget = target }
+    }
+
+    private mutating func forgetLink() {
+        timed = false
+        baseNow = .infinity; baseBefore = .infinity
+        lateNow = 0; lateBefore = 0
+        target = floor
     }
 
     /// Fills `frames` frames (interleaved stereo) for the output; returns how many were audio (the
@@ -510,25 +624,89 @@ public struct SoundJitter: Sendable {
             out.update(repeating: 0, count: frames * MacSound.channels)
             return 0
         }
-        let n = min(frames, count)
+        pace(frames)
+        // A pile-up past the ceiling (a long stall's burst): skip ahead to the target, faded.
+        if skip == 0, count > ceiling {
+            skip = count - target
+            stats.trimmedFrames += skip
+        }
+        // The usual case: plain frames, at their own pace, nowhere near empty.
+        if speed == 1, frac == 0, gain == 1, skip == 0, count - frames >= Self.fade {
+            copy(into: out, frames: frames)
+            return frames
+        }
+        var made = 0
+        ring.withUnsafeBufferPointer { r in
+            while made < frames, count > 0 {
+                let a = readIndex * 2
+                let b = count > 1 ? ((readIndex + 1) % capacity) * 2 : a
+                let f = Float(frac)
+                // The fade: down to nothing as the buffer empties (or before a skip), up again after.
+                let goal: Float = skip > 0 ? 0 : min(1, Float(count) / Float(Self.fade))
+                gain = goal < gain ? max(goal, gain - Self.step) : min(goal, gain + Self.step)
+                out[made * 2] = (r[a] + (r[b] - r[a]) * f) * gain
+                out[made * 2 + 1] = (r[a + 1] + (r[b + 1] - r[a + 1]) * f) * gain
+                made += 1
+                if skip > 0, gain == 0 {
+                    let n = min(skip, count)
+                    readIndex = (readIndex + n) % capacity
+                    count -= n
+                    skip = 0
+                    frac = 0
+                    level = Double(count)
+                    continue
+                }
+                frac += speed
+                let whole = min(Int(frac), count)
+                frac -= Double(Int(frac))
+                readIndex = (readIndex + whole) % capacity
+                count -= whole
+            }
+        }
+        if made < frames {
+            (out + made * MacSound.channels).update(repeating: 0, count: (frames - made) * MacSound.channels)
+            playing = false
+            gain = 0
+            frac = 0
+            speed = 1
+            skip = 0
+            stats.underruns += 1
+            stats.resyncs += 1
+            dryPending = true
+            dryHeard = max(peakNow, peakBefore) > Self.audible
+            if dryHeard { stats.heard += 1 }
+        }
+        return made
+    }
+
+    /// The pace for this pull: a touch faster while more than the cushion is held, a touch slower
+    /// while less (the cushion just rose), else its own. The level is smoothed over a third of a
+    /// second — between packets it swings by a packet's worth.
+    private mutating func pace(_ frames: Int) {
+        let rate = Double(MacSound.sampleRate)
+        level += (Double(count) - level) * min(1, Double(frames) / (0.3 * rate))
+        let off = level - Double(target)
+        let band = 0.015 * rate, home = 0.004 * rate
+        if speed == 1 {
+            if off > band { speed = 1 + Self.nudge } else if off < -band { speed = 1 - Self.nudge }
+        } else if speed > 1 {
+            if off < home { speed = 1 }
+        } else if off > -home {
+            speed = 1
+        }
+    }
+
+    private mutating func copy(into out: UnsafeMutablePointer<Float>, frames: Int) {
         var copied = 0
-        while copied < n {
-            let run = min(n - copied, capacity - readIndex)
+        while copied < frames {
+            let run = min(frames - copied, capacity - readIndex)
             ring.withUnsafeBufferPointer { r in
                 (out + copied * MacSound.channels).update(from: r.baseAddress! + readIndex * MacSound.channels, count: run * MacSound.channels)
             }
             readIndex = (readIndex + run) % capacity
             copied += run
         }
-        count -= n
-        if n < frames {
-            (out + n * MacSound.channels).update(repeating: 0, count: (frames - n) * MacSound.channels)
-            playing = false
-            stats.underruns += 1
-            stats.resyncs += 1
-            dryPending = true
-        }
-        return n
+        count -= frames
     }
 
     /// Start over (Sound off, the window closed).
@@ -538,12 +716,20 @@ public struct SoundJitter: Sendable {
         lastSeq = 0
         expected = nil
         dryPending = false
+        forgetLink()
     }
 
     private mutating func clear() {
         readIndex = 0
         count = 0
         playing = false
+        frac = 0
+        speed = 1
+        gain = 0
+        skip = 0
+        level = 0
+        peakNow = 0
+        peakBefore = 0
     }
 
     private mutating func write(_ samples: [Float], frames: Int) {
@@ -551,7 +737,7 @@ public struct SoundJitter: Sendable {
         var start = 0
         var n = frames
         if n > capacity { start = n - capacity; n = capacity }
-        // Full: the oldest make room.
+        // Full (nothing is pulling — the output stopped): the oldest make room.
         let overflow = count + n - capacity
         if overflow > 0 {
             readIndex = (readIndex + overflow) % capacity
