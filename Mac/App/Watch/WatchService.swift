@@ -132,6 +132,12 @@ final class WatchService {
         var wantedShape: CGFloat?
         /// The window's frame before the first Window menu size (Back to How It Was).
         var beforeWindowChanges: CGRect?
+        /// When the phone's view's shape was last put on the window (Dec 9 2026): the loop looks
+        /// again every tenth of a second for a moment. An app takes its new frame a beat after
+        /// it's asked; a look that came before that kept the stream at the old size, and the next
+        /// was a second and a half away — his phone's log: "takes the view's shape", then the
+        /// picture at that shape 2.2 s later (0.4 s when the look happened to come after).
+        var reshapedAt = Date.distantPast
         /// The windows that belong with it right now (Oct 19 2026, `WatchCompanions`: a service's
         /// Open panel over it, a menu, a sheet), streamed with it over `area` — the part of the
         /// screen the picture shows (nil = the window alone, the phone's fractions are the window's).
@@ -468,7 +474,7 @@ final class WatchService {
             }
             // Companions are looked for every quarter second for a moment after a click or a key (a
             // menu opens a beat after its click), every half second while there are some.
-            let soon = Date().timeIntervalSince(w.inputAt) < 2.5 ? 0.25 : w.area != nil ? 0.5 : 1.5
+            let soon = Date().timeIntervalSince(w.reshapedAt) < 1.5 ? 0.1 : Date().timeIntervalSince(w.inputAt) < 2.5 ? 0.25 : w.area != nil ? 0.5 : 1.5
             if !Task.isCancelled { await w.wait(soon) }
         }
     }
@@ -528,6 +534,7 @@ final class WatchService {
         if let aspect = w.wantedShape, wid != WindowServer.desktopID {
             w.wantedShape = nil
             if let target = reshape(w, aspect: aspect) {
+                w.reshapedAt = Date()
                 for _ in 0..<12 {
                     if let now = WindowServer.info(wid), abs(now.bounds.width - target.width) < 2, abs(now.bounds.height - target.height) < 2 {
                         place = now
@@ -1243,6 +1250,7 @@ final class WatchService {
         // settled at the new one.
         w.pipe?.holdForReshape()
         guard reshape(w, aspect: aspect) != nil else { return }
+        w.reshapedAt = Date()
         w.focusAt = .distantPast
         w.hurry()
         w.wake()

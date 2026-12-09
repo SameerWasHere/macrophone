@@ -52,10 +52,10 @@ struct AwayGuideView: View {
         .onChange(of: phoneOn) { _, _ in result = nil }
         .onChange(of: mac) { _, _ in result = nil }
         .onChange(of: addressFocused) { _, focused in if !focused { commitAddress() } }
-        .animation(.easeInOut(duration: 0.25), value: phoneOn)
-        .animation(.easeInOut(duration: 0.25), value: mac)
-        .animation(.easeInOut(duration: 0.25), value: result)
-        .animation(.easeInOut(duration: 0.25), value: testing)
+        .animation(Motion.fade, value: phoneOn)
+        .animation(Motion.fade, value: mac)
+        .animation(Motion.fade, value: result)
+        .animation(Motion.fade, value: testing)
     }
 
     private func refresh() {

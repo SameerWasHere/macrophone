@@ -99,7 +99,7 @@ struct EdgeGlow: View {
         }
         .opacity(active ? 1 : 0)
         .animation(.easeInOut(duration: active ? 0.35 : 0.6), value: active)
-        .animation(.easeOut(duration: 0.12), value: level)
+        .animation(Motion.press, value: level)
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)

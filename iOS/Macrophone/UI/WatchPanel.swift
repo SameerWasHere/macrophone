@@ -71,6 +71,13 @@ struct WatchPanel: View {
     @State private var switchedTask: Task<Void, Never>?
     /// The window slides in from the side it came from (a swipe's direction, or the menu's).
     @State private var slide: CGFloat = 0
+    /// The window just left, sliding out the other side (Dec 9 2026; `WindowSwitch`), how far it
+    /// has gone and how much of it and of the arriving one shows.
+    @State private var left: (image: UIImage, place: WindowZoomPlace)?
+    @State private var leftSlide: CGFloat = 0
+    @State private var leftShows: Double = 1
+    @State private var arrivedShows: Double = 1
+    @State private var leftTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.watchWindowHidden) private var hidden
     /// The controls' margin; the window itself runs to the sides.
@@ -102,6 +109,7 @@ struct WatchPanel: View {
             .padding(.horizontal, bleeds ? 0 : margin)
             .frame(maxHeight: .infinity)
             .offset(x: slide)
+            .opacity(arrivedShows)
             // The first times: what a tap, a hold, a pinch and the side swipe do — a strip under
             // the window, never a card over it.
             if !bare, !dormant {
@@ -132,6 +140,29 @@ struct WatchPanel: View {
         // Where the window keeps its margin (the cover), the swipe starts in that margin, as before.
         .overlay(alignment: .leading) { if !bleeds { edge(step: -1) } }
         .overlay(alignment: .trailing) { if !bleeds { edge(step: 1) } }
+        // The window just left, on its way out (global places, as the flights are).
+        .overlay {
+            if let left {
+                GeometryReader { geo in
+                    let o = geo.frame(in: .global).origin, p = left.place
+                    Image(uiImage: left.image)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .frame(width: p.picture.width, height: p.picture.height, alignment: .topLeading)
+                        .clipped()
+                        .offset(x: p.picture.minX - p.clip.minX, y: p.picture.minY - p.clip.minY)
+                        .frame(width: p.clip.width, height: p.clip.height, alignment: .topLeading)
+                        .clipShape(RoundedRectangle(cornerRadius: p.corner, style: .continuous))
+                        .shadow(color: .black.opacity(0.16), radius: 14, y: 5)
+                        .offset(x: p.clip.minX - o.x + leftSlide, y: p.clip.minY - o.y)
+                        .opacity(leftShows)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+        .onChange(of: watcher.windowSeq) { _, _ in switched() }
         .overlay(alignment: .top) {
             if let switchedTo {
                 WatchNote(symbol: "arrow.left.and.right", words: switchedTo)
@@ -156,17 +187,47 @@ struct WatchPanel: View {
         if let t = model.watchStep(step) { announce(t, from: step) }
     }
 
-    /// Names the window for a moment, and slides it in from the side it came from.
+    /// Names the window to VoiceOver (the slide is `switched`, whatever made the switch).
     private func announce(_ t: LiveTarget, from step: Int) {
         switchedTask?.cancel()
-        if !reduceMotion {
-            var tx = Transaction(); tx.disablesAnimations = true
-            withTransaction(tx) { slide = CGFloat(step) * 36 }
-            withAnimation(Motion.settle) { slide = 0 }
-        }
         // No chip over the window (Nov 8 2026, round 2: it sat on the Mac window's own title —
         // two titles); the header's name says where you are, and VoiceOver hears it.
         UIAccessibility.post(notification: .announcement, argument: t.title)
+    }
+
+    /// Another window took the view (Dec 9 2026): the one just left slides out one side as this
+    /// one comes in from the other — a page turned, where it was a cut and a 36 pt nudge. Edge to
+    /// edge (a regular iPhone) they travel the window's whole width; where the window keeps a
+    /// margin beside other things (the cover's bar, the inner screen's pages) a short way, fading
+    /// through each other. Reduce Motion: the old one fades off the new.
+    private func switched() {
+        guard !hidden, !dormant, let was = WindowSwitch.shared.take() else { return }
+        leftTask?.cancel()
+        let step = CGFloat(was.step)
+        let width = was.place?.clip.width ?? 320
+        let travel = bleeds ? width + 24 : 56
+        var still = Transaction(); still.disablesAnimations = true
+        withTransaction(still) {
+            if let image = was.image, let place = was.place { left = (image, place) } else { left = nil }
+            leftSlide = 0
+            leftShows = 1
+            slide = reduceMotion ? 0 : step * travel
+            arrivedShows = bleeds && !reduceMotion ? 1 : 0
+        }
+        // (The start is laid out first — its own turn — so the move has somewhere to start from.)
+        leftTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? Motion.appear : Motion.page) {
+                slide = 0
+                arrivedShows = 1
+                if !reduceMotion { leftSlide = -step * travel }
+                if reduceMotion || !bleeds { leftShows = 0 }
+            }
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled else { return }
+            left = nil
+        }
     }
 
     /// A strip in the margin beside the window (the cover): a swipe in from it flips to the next window.
@@ -498,10 +559,10 @@ struct WatchHeaderBar: View {
 
     private func show(_ t: LiveTarget) {
         let was = current
-        if model.watchSession(t) {
-            let now = sessions.firstIndex { $0.id == t.id }
-            onSwitched(t, (was.map { w in (now ?? w) >= w } ?? true) ? 1 : -1)
-        }
+        let to = sessions.firstIndex { $0.id == t.id }
+        let step = (was.map { w in (to ?? w) >= w } ?? true) ? 1 : -1
+        WindowSwitch.shared.step = step
+        if model.watchSession(t) { onSwitched(t, step) }
     }
 
     /// Every window on the Mac's screen that isn't already one of the places above (Finder, a
@@ -1069,7 +1130,9 @@ struct WatchWindow: View {
         let a = p.width / p.height, b = room.width / room.height
         return abs(a - b) / b < 0.05
     }
-    private var wantsCover: Bool { watcher.arranging && mode == .fit && !hidden && !dormant && !pictureFitsRoom }
+    /// (Or the picture up is still the last window's — a switch to one with no kept picture,
+    /// Dec 9 2026: the next window's own cover comes in, not the last one's picture gone grey.)
+    private var wantsCover: Bool { watcher.arranging && mode == .fit && !hidden && !dormant && (!pictureFitsRoom || watcher.stale) }
     private var appIcon: Data? {
         guard let id = watcher.bundleID ?? watcher.target?.bundleID else { return nil }
         return model.liveTargets.first { $0.bundleID == id && $0.icon != nil }?.icon
@@ -1139,7 +1202,7 @@ struct WatchWindow: View {
                     // two pictures for a few frames), then fades in as the flight lands. Both
                     // viewers: the one full screen is leaving and the one it's arriving at.
                     .opacity(interactive && fullScreenZoom.flying && !fullScreenZoom.landing ? 0 : 1)
-                    .animation(.easeOut(duration: 0.12), value: fullScreenZoom.landing)
+                    .animation(Motion.press, value: fullScreenZoom.landing)
                     // Under the cover the picture isn't shown at all; it fades in as the cover goes.
                     .opacity(covered ? 0 : 1)
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { room = $0; watcher.viewerMeasured($0, fill: fill, interactive: live, id: viewID) }
@@ -1222,7 +1285,7 @@ struct WatchWindow: View {
             let words = watcher.noteWords
             UIAccessibility.post(notification: .announcement, argument: words)
             dragNoteTask?.cancel()
-            withAnimation(.easeOut(duration: 0.15)) { dragNote = words }
+            withAnimation(Motion.press) { dragNote = words }
             dragNoteTask = Task {
                 try? await Task.sleep(nanoseconds: 2_200_000_000)
                 guard !Task.isCancelled else { return }
@@ -1234,7 +1297,7 @@ struct WatchWindow: View {
             guard watcher.phase == .starting, !watcher.hasPicture || watcher.stale else { return }
             try? await Task.sleep(nanoseconds: 450_000_000)
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) { opening = true }
+            withAnimation(Motion.appear) { opening = true }
         }
         .task(id: [watcher.phase == .reconnecting, watcher.linkQuiet]) {
             // While the app comes up or comes back (`Watcher.linkQuiet`: AppModel's settling, its
@@ -1245,13 +1308,13 @@ struct WatchWindow: View {
             // is on its way back (`Watcher.capsuleWait`, Nov 7 2026).
             try? await Task.sleep(nanoseconds: UInt64(watcher.capsuleWait * 1_000_000_000))
             guard !Task.isCancelled, watcher.phase == .reconnecting, !watcher.linkQuiet else { return }
-            withAnimation(.easeOut(duration: 0.3)) { heldShown = true }
+            withAnimation(Motion.ease) { heldShown = true }
             if interactive { UIAccessibility.post(notification: .announcement, argument: watcher.firstConnect && !watcher.appReconnecting ? "Connecting to \(watcher.macName())" : "Reconnecting to your Mac") }
         }
-        .animation(.easeInOut(duration: 0.25), value: watcher.phase)
-        .animation(.easeInOut(duration: 0.2), value: watcher.movedAway)
-        .animation(.easeInOut(duration: 0.2), value: watcher.stale)
-        .animation(.easeInOut(duration: 0.25), value: watcher.hasPicture)
+        .animation(Motion.fade, value: watcher.phase)
+        .animation(Motion.fade, value: watcher.movedAway)
+        .animation(Motion.fade, value: watcher.stale)
+        .animation(Motion.fade, value: watcher.hasPicture)
     }
 
     @ViewBuilder private var overlay: some View {
@@ -1463,7 +1526,7 @@ struct WatchCellStyle: ButtonStyle {
             .watchTouch()
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.95 : 1)
             .opacity(enabled ? 1 : 0.4)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(Motion.press, value: configuration.isPressed)
     }
 }
 
@@ -1503,7 +1566,7 @@ struct WatchDragSwitch: View {
     private func option(_ d: Watcher.Drag, _ title: String, symbol: String) -> some View {
         let on = watcher.drag == d
         return Button {
-            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) { watcher.setDrag(d) }
+            withAnimation(reduceMotion ? nil : Motion.arrive) { watcher.setDrag(d) }
         } label: {
             Group {
                 switch style {
@@ -1615,7 +1678,7 @@ struct WatchActions: View {
                 keys.transition(.opacity)
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: watcher.answers?.id)
+        .animation(reduceMotion ? nil : Motion.arrive, value: watcher.answers?.id)
         // The keyboard's own motion (`MacInput.keysUp` changes inside it), not a spring of its own.
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .macSharePickers(photo: $pickingPhoto, file: $pickingFile, model: model)
@@ -1859,7 +1922,7 @@ private struct WatchAnswerStyle: ButtonStyle {
         }
         .opacity(configuration.isPressed ? 0.85 : 1)
         .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
-        .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+        .animation(Motion.press, value: configuration.isPressed)
     }
 }
 
@@ -1919,7 +1982,7 @@ private struct ScrollEdges: ViewModifier {
                 let x = g.contentOffset.x + g.contentInsets.leading
                 return .init(before: x > 1, after: x + g.containerSize.width < g.contentSize.width - 1)
             } action: { _, m in
-                withAnimation(.easeOut(duration: 0.18)) { more = m }
+                withAnimation(Motion.appear) { more = m }
             }
         } else {
             content
@@ -3648,8 +3711,12 @@ extension View {
     /// What's only for a live window (the answers, the key row): shown and touchable while live;
     /// while the link comes back, in its place but dimmed and untouchable (Nov 5 2026 — taps never
     /// fire into nothing, and nothing round the picture moves); otherwise hidden.
+    /// A window on its way — an open, a switch to the next — holds them dimmed too (Dec 9 2026):
+    /// they went out at every switch and came back a third of a second later, a blink under the
+    /// window each time, and on an open they arrived late, after the first frame.
     func watchLive(_ phase: Watcher.Phase) -> some View {
-        opacity(phase == .live ? 1 : phase.holdsLayout ? 0.35 : 0)
+        opacity(phase == .live ? 1 : phase.holdsLayout || phase == .starting ? 0.35 : 0)
+            .animation(Motion.fade, value: phase == .live)
             .allowsHitTesting(phase == .live)
             .accessibilityHidden(phase != .live)
     }

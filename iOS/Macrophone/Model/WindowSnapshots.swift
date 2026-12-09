@@ -55,6 +55,7 @@ enum WindowSnapshots {
         memory.removeAllObjects()
         smallMemory.removeAllObjects()
         sizes.removeAllObjects()
+        masks.removeAllObjects()
         try? FileManager.default.removeItem(at: directory)
     }
 
@@ -170,6 +171,35 @@ enum WindowSnapshots {
     static func focus(_ key: String?) -> CGRect? {
         guard let key, let v = UserDefaults.standard.array(forKey: "watch.focus.\(key)") as? [Double], v.count == 4 else { return nil }
         return CGRect(x: v[0], y: v[1], width: v[2], height: v[3])
+    }
+
+    // MARK: The window's corners, kept with its picture (Dec 9 2026)
+
+    // The Mac's read of a window's corners comes half a second after its first frame. Until then
+    // the kept picture wore a guess off its pixels and the first live frames none at all — his
+    // log on every open: "corners read 20 px (picture)", "0 px (video)", then "48 px from the
+    // Mac": round, square, round. A window's corners don't change between opens, so the last read
+    // is kept beside its picture and worn from the first moment; the Mac's new read replaces it.
+
+    private static func maskURL(_ key: String) -> URL { directory.appendingPathComponent("\(key).mask") }
+    private static let masks = NSCache<NSString, NSData>()
+
+    static func keep(mask: WatchWindowMask, key: String) {
+        guard mask.radius > 0, let data = try? JSONEncoder().encode(mask) else { return }
+        if let had = masks.object(forKey: key as NSString), had as Data == data { return }
+        masks.setObject(data as NSData, forKey: key as NSString)
+        let file = maskURL(key)
+        Task.detached(priority: .utility) { try? data.write(to: file, options: .atomic) }
+    }
+
+    static func mask(_ key: String?) -> WatchWindowMask? {
+        guard let key else { return nil }
+        let data: Data
+        if let m = masks.object(forKey: key as NSString) { data = m as Data }
+        else if let d = try? Data(contentsOf: maskURL(key)) { data = d; masks.setObject(d as NSData, forKey: key as NSString) }
+        else { return nil }
+        guard let m = try? JSONDecoder().decode(WatchWindowMask.self, from: data), m.isValid, m.radius > 0 else { return nil }
+        return m
     }
 
     private static func shrink(_ image: UIImage) -> UIImage? {

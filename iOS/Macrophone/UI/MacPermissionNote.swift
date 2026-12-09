@@ -78,7 +78,7 @@ struct MacPermissionBanner: View {
                         .font(.footnote.weight(.semibold)).foregroundStyle(Ink.ink)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    Button { withAnimation(.easeOut(duration: 0.2)) { hidden = true } } label: {
+                    Button { withAnimation(Motion.appear) { hidden = true } } label: {
                         Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(Ink.secondary)
                             .frame(width: 28, height: 28).contentShape(Rectangle())
                     }

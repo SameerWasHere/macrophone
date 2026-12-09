@@ -92,8 +92,8 @@ struct KeepAwakeModule: View {
         .background(RoundedRectangle(cornerRadius: MacOSLook.module, style: .continuous).fill(Ink.ink.opacity(0.06)))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Keep Awake")
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: shownOn)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: shownDisplaysOff)
+        .animation(reduceMotion ? nil : Motion.quick, value: shownOn)
+        .animation(reduceMotion ? nil : Motion.quick, value: shownDisplaysOff)
     }
 
     /// The line under the name: while a tap waits, what's happening; else the Mac's words.

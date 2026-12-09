@@ -41,7 +41,7 @@ struct StatusLine: View {
 
     /// Out quickly, then in: never two lines on screen at once.
     private static let swapTransition = AnyTransition.asymmetric(
-        insertion: .opacity.animation(.easeOut(duration: 0.18).delay(0.1)),
+        insertion: .opacity.animation(Motion.appear.delay(0.1)),
         removal: .opacity.animation(.easeIn(duration: 0.1)))
 
     var body: some View {
@@ -75,7 +75,7 @@ struct StatusLine: View {
         // An empty line is no element at all (an empty slot read as one with no words) — a
         // placeholder of blanks included.
         .accessibilityHidden(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        .animation(.easeInOut(duration: 0.2), value: text)
+        .animation(Motion.fade, value: text)
     }
 
     private var settingsLink: Bool { if !desktopFixes, case .problem(_, true) = model.status { return true }; return false }

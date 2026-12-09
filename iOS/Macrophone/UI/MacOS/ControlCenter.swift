@@ -57,7 +57,7 @@ struct MacControlCenter: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .presentationDetents([.height(measured ?? 440)])
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: reach.lastControl)
+        .animation(reduceMotion ? nil : Motion.appear, value: reach.lastControl)
     }
 
     // MARK: Modules
@@ -84,7 +84,7 @@ struct MacControlCenter: View {
         } footer: {
             Text(known?.line ?? "Press + or − to change your Mac's volume")
                 .contentTransition(.numericText())
-                .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: known)
+                .animation(reduceMotion ? nil : Motion.quick, value: known)
         }
         .onAppear {
             reach.forgetVolumes(except: model.pairedMacs.map(\.id))
@@ -178,7 +178,7 @@ struct CCRoundStyle: ButtonStyle {
             .frame(width: 44, height: 44)
             .background(Circle().fill(on ? AnyShapeStyle(Light.cyan) : AnyShapeStyle(Ink.ink.opacity(0.1))))
             .scaleEffect(configuration.isPressed ? 0.92 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(Motion.press, value: configuration.isPressed)
             .contentShape(Circle())
     }
 }
@@ -236,13 +236,13 @@ struct VolumeSlider: View {
                 }
                 .onEnded { _ in
                     sentFrom = nil
-                    withAnimation(.easeOut(duration: 0.3)) { dragging = nil }
+                    withAnimation(Motion.ease) { dragging = nil }
                 })
             .allowsHitTesting(level != nil)
         }
         .frame(height: 28)
-        .animation(reduceMotion || dragging != nil ? nil : .easeOut(duration: 0.25), value: level)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: muted)
+        .animation(reduceMotion || dragging != nil ? nil : Motion.appear, value: level)
+        .animation(reduceMotion ? nil : Motion.appear, value: muted)
         .accessibilityElement()
         .accessibilityLabel("Volume")
         .accessibilityValue(accessibilityWords)

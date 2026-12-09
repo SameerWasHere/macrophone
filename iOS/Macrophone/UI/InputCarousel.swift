@@ -90,7 +90,7 @@ struct InputCarousel<Mic: View, Thread: View>: View {
     /// folded with the window's question up: the mic keeps its room, the Thread folds away).
     /// While the keyboard is up (and on its way down) the Thread stays folded, whatever the page.
     private var threadShown: Bool { current == .mic && !keysUp && !(fill.map { $0 < 175 } ?? false) }
-    private var motion: Animation { reduceMotion ? .easeInOut(duration: 0.2) : Motion.settle }
+    private var motion: Animation { reduceMotion ? Motion.fade : Motion.settle }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -104,7 +104,7 @@ struct InputCarousel<Mic: View, Thread: View>: View {
                     .opacity(keysUp ? 0 : rowDimmed ? 0.3 : 1)
                     .allowsHitTesting(!rowDimmed && !keysUp)
                     .accessibilityGone(rowDimmed || keysUp)
-                    .animation(.easeInOut(duration: 0.2), value: rowDimmed)
+                    .animation(Motion.fade, value: rowDimmed)
                     .transition(.opacity)
             }
             // The Thread and the pages are one band: a swipe anywhere on it (off the mic) slides
@@ -347,7 +347,7 @@ struct TrackpadBar: View {
     /// On the pages' spring, the whole screen at once: the window above grows back as the
     /// trackpad goes, instead of jumping to its new size under the plate (Nov 4 2026).
     private func go(_ p: MacInput.Page) {
-        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Motion.settle) { input.show(p) }
+        withAnimation(reduceMotion ? Motion.fade : Motion.settle) { input.show(p) }
     }
 
     private func button(_ symbol: String, _ label: String, _ id: String, _ action: @escaping () -> Void) -> some View {

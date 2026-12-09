@@ -318,7 +318,7 @@ struct PlacesRow: View {
                     .onAppear { if let selected { proxy.scrollTo(selected) } }
                     .onChange(of: selected) { _, id in
                         guard let id else { return }
-                        withAnimation(Motion.pick(.snappy(duration: 0.35), reduce: reduceMotion)) { proxy.scrollTo(id) }
+                        withAnimation(Motion.pick(Motion.arrive, reduce: reduceMotion)) { proxy.scrollTo(id) }
                     }
                 }
                 .accessibilityElement(children: .contain)
@@ -595,7 +595,7 @@ private struct PlaceTileStyle: ButtonStyle {
             }
             .contentShape(shape)
             .scaleEffect(configuration.isPressed ? 0.9 : 1)
-            .animation(.spring(response: 0.22, dampingFraction: 0.7), value: configuration.isPressed)
+            .animation(Motion.snap, value: configuration.isPressed)
     }
 }
 
@@ -838,7 +838,7 @@ private struct SendToggleStyle: ButtonStyle {
             .contentShape(Capsule())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
             .opacity(configuration.isPressed ? 0.7 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(Motion.press, value: configuration.isPressed)
         if plain {
             label.padding(.horizontal, 2)
         } else {

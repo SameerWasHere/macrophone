@@ -226,7 +226,7 @@ private struct DockWindowCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(DockCardPress())
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: picture != nil)
+        .animation(reduceMotion ? nil : Motion.appear, value: picture != nil)
         .task(id: key) {
             if picture == nil { picture = await WindowSnapshots.small(key, maxPixel: DockWindowsLook.maxPixel) }
         }
@@ -248,7 +248,7 @@ private struct DockCardPress: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .brightness(configuration.isPressed ? -0.06 : 0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(Motion.press, value: configuration.isPressed)
     }
 }
 

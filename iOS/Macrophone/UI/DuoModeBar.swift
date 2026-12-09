@@ -92,7 +92,7 @@ struct DuoModeBar: View {
 
     private func pick(_ mode: MacInput.Page) {
         guard mode != input.page else { return }
-        withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.85)) {
+        withAnimation(reduceMotion ? Motion.press : Motion.arrive) {
             input.show(mode)
         }
     }

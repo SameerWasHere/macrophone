@@ -88,9 +88,9 @@ struct MicButton: View {
         .scaleEffect(pressed && !overCancel ? 0.93 : 1)
         .animation(Motion.pick(Motion.snap, reduce: reduceMotion), value: pressed)
         .animation(Motion.pick(Motion.settle, reduce: reduceMotion), value: recording)
-        .animation(.easeInOut(duration: 0.25), value: finishing)
-        .animation(.easeInOut(duration: 0.3), value: mode)
-        .animation(.easeInOut(duration: 0.25), value: disabled)
+        .animation(Motion.fade, value: finishing)
+        .animation(Motion.ease, value: mode)
+        .animation(Motion.fade, value: disabled)
         // The whole ring is the target, not only the disc.
         .contentShape(Circle().scale(0.9))
         .gesture(
@@ -135,7 +135,7 @@ struct MicButton: View {
                 }
                 .buttonStyle(.plain)
                 .scaleEffect(overCancel ? 1.18 : 1)
-                .animation(.spring(response: 0.22, dampingFraction: 0.7), value: overCancel)
+                .animation(Motion.snap, value: overCancel)
                 .position(cancelSpot)
                 .transition(.opacity.combined(with: .scale(scale: 0.6)))
                 .accessibilityLabel("Cancel dictation")

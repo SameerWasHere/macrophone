@@ -876,7 +876,7 @@ struct DeliveredCheck: View {
             }
         }
         .frame(width: 34, height: 34)
-        .animation(reduceMotion ? .easeOut(duration: 0.2) : .interpolatingSpring(stiffness: 260, damping: 14), value: visible)
+        .animation(reduceMotion ? Motion.appear : .interpolatingSpring(stiffness: 260, damping: 14), value: visible)
         .accessibilityHidden(true)
     }
 }

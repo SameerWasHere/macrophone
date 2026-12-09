@@ -151,6 +151,9 @@ struct MainView: View {
     var heldWindowRoom: CGFloat? { showLiveWords && windowHere && windowRoom > 0 && !input.keysUp ? windowRoom : nil }
     /// A window in hand on the inner screen (a Duo open, a phone on its side): the words fly into it.
     var innerWindow: Bool { watcher.isShowing && posture.pose.isInner }
+    /// The inner screen with the window only glanced (Dec 9 2026): the words, said beside it,
+    /// fly across into it — they used to just fade where they were.
+    var innerGlance: Bool { watcher.isOpen && watcher.glancing && posture.pose.isInner }
     /// The phone layout's settings show.
     var phoneSettings: Bool { !showLiveWords && !windowHere }
 
@@ -182,7 +185,8 @@ struct MainView: View {
         // Siri's signal: the screen's edge glows while the mic listens.
         .overlay(ListeningEdge(active: isRecording && look == nil || look == "holding", meter: recorder.meter))
         // Delight (Nov 8 2026): the words fly into their Dock icon as they go; a milestone's note.
-        .overlay { WordFlightLayer(allowed: (regularPhone || isCover || innerWindow) && !inFullScreen, window: windowHere ? watchArea : innerWindow ? InnerWindowSpot.shared.frame : nil, selection: model.selection.target) }
+        .overlay { WordFlightLayer(allowed: (regularPhone || isCover || innerWindow || innerGlance) && !inFullScreen,
+                                   window: windowHere ? watchArea : innerWindow ? InnerWindowSpot.shared.frame : innerGlance ? InnerWindowSpot.shared.glance : nil, selection: model.selection.target) }
         .overlay { MilestoneBanner(atRest: phoneSettings && !inFullScreen && model.sheet == nil) }
         .background(VerticalBarProbe(present: $verticalBar).frame(width: 0, height: 0).accessibilityHidden(true))
         // The first open's pages, built once ahead of it, unseen (`warmPanel`).
@@ -412,7 +416,7 @@ struct MainView: View {
                                                     }
                                                     .frame(height: FrontWindowLook.height)
                                                     .padding(.top, FrontWindowLook.gap)
-                                                    .animation(.easeInOut(duration: 0.25), value: model.frontOffer)
+                                                    .animation(Motion.fade, value: model.frontOffer)
                                                 }
                                             }
                                             .frame(width: g.size.width, height: room)
@@ -422,8 +426,8 @@ struct MainView: View {
                                     .transition(.opacity)
                                 }
                             }
-                            .animation(.easeInOut(duration: 0.25), value: desktopTrouble)
-                            .animation(.easeInOut(duration: 0.25), value: showsDesktopWindow)
+                            .animation(Motion.fade, value: desktopTrouble)
+                            .animation(Motion.fade, value: showsDesktopWindow)
                             Color.clear.frame(height: sidePhone ? 0 : compact ? 8 : 14)
                             dockArea
                         }
@@ -582,7 +586,7 @@ struct MainView: View {
                                 // frame it rode up over the disc and both buttons — Nov 4 2026);
                                 // then Undo, in the same place (Nov 7 2026).
                                 .opacity(model.landedChip == nil ? 1 : 0)
-                                .animation(.easeOut(duration: 0.15), value: model.landedChip == nil)
+                                .animation(Motion.press, value: model.landedChip == nil)
                                 .overlay { LandedSlot(namespace: micSpace) }
                         } else {
                             Group {
@@ -605,7 +609,7 @@ struct MainView: View {
                                 // (In hand on the inner screen the one mic floats the pill
                                 // itself, `InnerMic` — the deck has no slot under it.)
                                 .opacity(model.landedChip != nil ? 0 : 1)
-                                .animation(.easeOut(duration: 0.15), value: model.landedChip == nil)
+                                .animation(Motion.press, value: model.landedChip == nil)
                                 .overlay { LandedSlot(namespace: micSpace) }
                                 .padding(.bottom, tightInner ? 2 : compact ? 6 : 18)
                         }
@@ -673,7 +677,7 @@ struct MainView: View {
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
-        .animation(.easeOut(duration: 0.2), value: model.fixDraft)
+        .animation(Motion.appear, value: model.fixDraft)
     }
 
     /// The inner screen upright (the laptop, flat upright): the cover's view under the window.
@@ -778,7 +782,7 @@ struct MainView: View {
                                 .transition(.opacity.combined(with: .move(edge: .bottom)))
                         }
                     }
-                    .animation(.easeOut(duration: 0.2), value: model.fixDraft)
+                    .animation(Motion.appear, value: model.fixDraft)
                     .toolbar { coverToolbar }
                     .navigationBarTitleDisplayMode(.inline)
                     .coverBarStyle()
@@ -972,7 +976,7 @@ struct MainView: View {
         .padding(.top, 6)
         .opacity(isRecording ? 0.35 : 1)
         .allowsHitTesting(!isRecording)
-        .animation(.easeInOut(duration: 0.25), value: isRecording)
+        .animation(Motion.fade, value: isRecording)
     }
 
     @ViewBuilder var topButtons: some View {
@@ -1047,7 +1051,7 @@ struct MainView: View {
             // (Leaving, a view in a ZStack drops behind its siblings unless it says where it
             // is: the window covered the whole of this going.)
             .zIndex(5)
-            .transition(.opacity.animation(.easeInOut(duration: 0.3)))
+            .transition(.opacity.animation(Motion.ease))
         WordsOverWindow(main: self, corner: corner, cardInline: cardInline)
             .padding(inset)
             .zIndex(6)
@@ -1234,7 +1238,7 @@ struct MainView: View {
         default: break
         }
         #endif
-        withAnimation(.easeInOut(duration: 0.2)) { filamentMode = mode }
+        withAnimation(Motion.fade) { filamentMode = mode }
         showCheck = (mode == .delivered)
         // A miss stays in view longer than a success.
         let landedMiss: Bool = { if case .landed(let l) = model.status { return !l.isSuccess }; if case .unconfirmed = model.status { return true }; return false }()
@@ -1356,7 +1360,7 @@ struct ListeningCue: View {
         .accessibilityLabel("Listening")
         .onAppear {
             if still { landed = true; return }
-            withAnimation(.spring(response: 0.26, dampingFraction: 0.6)) { landed = true }
+            withAnimation(Motion.snap) { landed = true }
             withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true).delay(0.3)) { breathe = true }
         }
     }
@@ -1428,7 +1432,7 @@ struct LiveWords: View {
                 Color.black
             })
             .onChange(of: parts) { _, _ in
-                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
+                withAnimation(Motion.appear) { proxy.scrollTo("end", anchor: .bottom) }
                 if !reduceMotion { fading = true }
             }
             .task(id: parts) {
@@ -1438,7 +1442,7 @@ struct LiveWords: View {
             .onChange(of: words.cleaned) { _, now in
                 if now == nil { wipe = 0 }
                 else if reduceMotion { wipe = 1 }
-                else { withAnimation(.easeInOut(duration: 0.36)) { wipe = 1 } }
+                else { withAnimation(Motion.ease) { wipe = 1 } }
             }
         }
         // A settled word tapped: its card (Nov 3 2026 — fix a word before it goes).
@@ -1455,7 +1459,7 @@ struct LiveWords: View {
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
         }
         }
-        .animation(.easeOut(duration: 0.2), value: model.fixDraft)
+        .animation(Motion.appear, value: model.fixDraft)
         .dynamicTypeSize(...DynamicTypeSize.accessibility3)
     }
 
@@ -1751,7 +1755,7 @@ struct MacPill: View {
                         .frame(width: iconSlot)
                         .opacity(route == nil ? 0 : 1)
                         .contentTransition(.symbolEffect(.replace))
-                        .animation(.easeOut(duration: 0.25), value: route)
+                        .animation(Motion.appear, value: route)
                         .accessibilityHidden(true)
                 }
             }
@@ -2131,8 +2135,8 @@ extension MainView {
     /// (one leaving before the other arrived left an empty frame between them).
     var panelAnimation: Animation {
         guard isCover else { return Motion.pick(Motion.settle, reduce: reduceMotion) }
-        if reduceMotion { return .easeInOut(duration: 0.2) }
-        return panelShown ? .easeOut(duration: 0.18) : Motion.leave
+        if reduceMotion { return Motion.fade }
+        return panelShown ? Motion.appear : Motion.leave
     }
 
     /// The settings (the desktop): out quickly as the words take the stage, back in on the settle
@@ -2141,10 +2145,10 @@ extension MainView {
     var settingsAnimation: Animation {
         if phoneSettings {
             guard isCover, !reduceMotion else { return Motion.pick(Motion.settle, reduce: reduceMotion) }
-            return panelUp ? .easeOut(duration: 0.22) : Motion.afterLeave
+            return panelUp ? Motion.appear : Motion.afterLeave
         }
-        if isCover, windowHere, !showLiveWords, !reduceMotion { return .easeOut(duration: 0.3) }
-        return .easeOut(duration: 0.1)
+        if isCover, windowHere, !showLiveWords, !reduceMotion { return Motion.ease }
+        return Motion.press
     }
 }
 
@@ -2236,7 +2240,7 @@ struct LandedPill: View {
                                                                      removal: .opacity))
             }
         }
-        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.38, dampingFraction: 0.82), value: model.landedChip)
+        .animation(reduceMotion ? Motion.fade : Motion.settle, value: model.landedChip)
     }
 
     private func pill(_ c: AppModel.LandedChip) -> some View {
@@ -2306,7 +2310,7 @@ struct UndoChip: View {
                     .transition(reduceMotion ? .opacity : .asymmetric(insertion: .opacity, removal: .opacity.combined(with: .scale(scale: 0.9))))
             }
         }
-        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.42, dampingFraction: 0.84), value: model.landedChip)
+        .animation(reduceMotion ? Motion.fade : Motion.settle, value: model.landedChip)
     }
 
     private func chip(_ c: AppModel.LandedChip) -> some View {

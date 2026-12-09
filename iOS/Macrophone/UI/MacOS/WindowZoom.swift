@@ -102,7 +102,7 @@ final class WindowZoom: ObservableObject {
                 let g = generation
                 // The viewer, once it has laid out with its header, is where it lands exactly.
                 after(0.05, g) { if let real = Self.viewerPlace(in: area) { self.genie?.window = real } }
-                after(0.34, g) { withAnimation(.easeOut(duration: 0.14)) { self.holdsPanel = false } }
+                after(0.34, g) { withAnimation(Motion.press) { self.holdsPanel = false } }
                 after(Genie.opens + 0.03, g) { self.finish() }
                 return
             } else if let card = DesktopWindowSpot.shared.frame, Self.onScreen(card) {
@@ -124,10 +124,10 @@ final class WindowZoom: ObservableObject {
         }
         // Most of the way: the view's chrome fades in round the picture, then the picture gives
         // way to the view's own (the same pixels: the viewer holds the kept picture).
-        after(0.28, g) { withAnimation(.easeOut(duration: 0.15)) { self.holdsPanel = false } }
+        after(0.28, g) { withAnimation(Motion.press) { self.holdsPanel = false } }
         // (Soon after: the Mac's first frame lands about half a second in, and anything new on it
         // would show double under a picture still fading.)
-        after(0.38, g) { withAnimation(.easeOut(duration: 0.1)) { self.place?.opacity = 0 } }
+        after(0.38, g) { withAnimation(Motion.press) { self.place?.opacity = 0 } }
         after(0.5, g) { self.finish() }
     }
 
@@ -438,6 +438,8 @@ struct GenieFlight: UIViewRepresentable {
 final class InnerWindowSpot {
     static let shared = InnerWindowSpot()
     var frame: CGRect = .zero
+    /// The glanced window's place (the inner screen with nothing in hand).
+    var glance: CGRect = .zero
 }
 
 // MARK: - Full screen: one continuous grow (Nov 8 2026)
@@ -514,7 +516,7 @@ final class FullScreenZoom: ObservableObject {
             guard let self, self.generation == g else { return }
             // The viewer under it shows the same pixels now: a short fade hands over.
             self.landing = true
-            withAnimation(.easeOut(duration: 0.12)) { self.place?.opacity = 0 }
+            withAnimation(Motion.press) { self.place?.opacity = 0 }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.13) { [weak self] in
                 guard let self, self.generation == g else { return }
                 var t = Transaction(); t.disablesAnimations = true
@@ -595,5 +597,41 @@ struct WindowZoomFlight: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+// MARK: - One window to the next (Dec 9 2026)
+
+// Sameer: "smooth out some of the ui transitions … the layout changes can be jarring". A switch
+// (the edge swipe, the name's menu, a pick) cut from one window's picture to the next's, which
+// then slid in 36 pt. Now the window being left is read the moment before the next takes the
+// viewer — its picture and where it lay — and the panel slides that out one side as the next
+// comes in from the other (`WatchPanel.switched`).
+
+/// The window a switch is leaving, held for the panel to slide out.
+@MainActor
+final class WindowSwitch {
+    static let shared = WindowSwitch()
+    /// The side the next window comes from: 1 the right (next), -1 the left (previous). Set by
+    /// whoever knows (the swipe, the menu) before the switch; back to 1 once taken.
+    var step = 1
+    private var left: (image: UIImage?, place: WindowZoomPlace?, at: Date)?
+
+    /// A window in hand is about to give way to another: what shows now, before it changes.
+    func leaving() {
+        let scene = (UIApplication.shared.connectedScenes.first { $0.activationState == .foregroundActive } ?? UIApplication.shared.connectedScenes.first) as? UIWindowScene
+        guard let area = scene?.keyWindow?.bounds, let place = WindowZoom.viewerPlace(in: area), let image = WindowZoom.viewerPicture(in: area) else {
+            left = (nil, nil, Date())
+            return
+        }
+        left = (image, place, Date())
+    }
+
+    /// The window just left, once (nil when this change wasn't a switch out of a window in hand).
+    /// `image` and `place` are nil when it couldn't be read: the next one still slides in.
+    func take() -> (image: UIImage?, place: WindowZoomPlace?, step: Int)? {
+        defer { left = nil; step = 1 }
+        guard let l = left, Date().timeIntervalSince(l.at) < 0.6 else { return nil }
+        return (l.image, l.place, step)
     }
 }

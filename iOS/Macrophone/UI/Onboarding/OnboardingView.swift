@@ -335,6 +335,6 @@ private struct OnboardingTest: View {
             }
         }
         .onAppear { model.status = .ready }
-        .animation(.easeInOut(duration: 0.3), value: worked)
+        .animation(Motion.ease, value: worked)
     }
 }

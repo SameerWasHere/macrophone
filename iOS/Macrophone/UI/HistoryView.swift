@@ -180,7 +180,7 @@ struct HistoryView: View {
                         .overlay(alignment: .trailing) {
                             if model.canUndo(item.id) { HistoryUndoButton(item: item) }
                         }
-                        .animation(.easeOut(duration: 0.2), value: model.undoable)
+                        .animation(Motion.appear, value: model.undoable)
                         // The Mac's last paste, while it can still take it back: Undo Paste first
                         // (a full swipe never undoes by accident — Nov 7 2026).
                         .swipeActions(edge: .leading, allowsFullSwipe: !model.canUndo(item.id)) {
@@ -343,7 +343,7 @@ struct HistoryRow: View {
             if model.canUndo(item.id) { Color.clear.frame(width: HistoryUndoButton.room, height: 1) }
         }
         .padding(.vertical, 4)
-        .animation(.easeOut(duration: 0.2), value: model.undoable)
+        .animation(Motion.appear, value: model.undoable)
     }
 
     /// The app, and the window's title apart — as Mail has the sender, then the subject — so the

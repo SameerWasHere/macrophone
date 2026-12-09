@@ -63,7 +63,7 @@ struct TrackpadPage: View {
         .padding(.horizontal, inset)
         .padding(.top, big ? 8 : 0)
         .padding(.bottom, 8)
-        .animation(.easeOut(duration: 0.3), value: input.trackpadUsed)
+        .animation(Motion.ease, value: input.trackpadUsed)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Trackpad")
         .accessibilityValue("Pointer \(Int((input.pointer.x * 100).rounded())) percent across, \(Int((input.pointer.y * 100).rounded())) percent down")

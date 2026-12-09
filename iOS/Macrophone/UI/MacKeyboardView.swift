@@ -526,7 +526,7 @@ struct MacKeyboardBar: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .frame(height: Self.height)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: macKeys)
+        .animation(reduceMotion ? nil : Motion.quick, value: macKeys)
         // The way back on the open room (a key keeps its own press).
         .background {
             Color.clear
@@ -562,8 +562,8 @@ struct MacKeyboardBar: View {
             .foregroundStyle(waiting ? Light.cyan : showing ? Ink.secondary : Ink.tertiary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
-            .animation(.easeOut(duration: 0.25), value: showing)
-            .animation(.easeOut(duration: 0.15), value: waiting)
+            .animation(Motion.appear, value: showing)
+            .animation(Motion.press, value: waiting)
             .accessibilityLabel(showing ? "Typed: \(words)" : words)
             .accessibilityIdentifier("keyboard-echo")
     }
@@ -637,7 +637,7 @@ struct RepeatKey<L: View>: View {
             .background(Capsule().fill(WatchLook.press).opacity(holding ? 1 : 0).padding(3))
             .contentShape(Rectangle())
             .scaleEffect(holding && !reduceMotion ? 0.95 : 1)
-            .animation(.easeOut(duration: 0.12), value: holding)
+            .animation(Motion.press, value: holding)
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { _ in
                     guard !holding else { return }

@@ -28,7 +28,7 @@ struct MilestoneBanner: View {
             }
             Spacer(minLength: 0)
         }
-        .animation(reduceMotion ? .easeInOut(duration: 0.25) : .spring(response: 0.45, dampingFraction: 0.8), value: shown)
+        .animation(reduceMotion ? Motion.fade : Motion.settle, value: shown)
         .onChange(of: delight.milestone) { _, _ in present() }
         .onChange(of: atRest) { _, _ in present() }
     }

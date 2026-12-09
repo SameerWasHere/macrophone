@@ -340,7 +340,7 @@ struct SettingsView: View {
                     .foregroundStyle(cleanupDisabledReason == nil ? Ink.secondary : Light.ochre)
                     .fixedSize(horizontal: false, vertical: true)
                     .contentTransition(.opacity)
-                    .animation(.easeInOut(duration: 0.2), value: settings.cleanupLevel)
+                    .animation(Motion.fade, value: settings.cleanupLevel)
             }
             .padding(.vertical, 4)
             NavigationLink(value: SettingsRoute.customCleanup) {
@@ -416,7 +416,7 @@ struct SettingsView: View {
             .accessibilityIdentifier("trackpad-speed")
         }
         .padding(.vertical, 4)
-        .animation(.easeInOut(duration: 0.2), value: abs(settings.trackpadSpeed - 1) > 0.01)
+        .animation(Motion.fade, value: abs(settings.trackpadSpeed - 1) > 0.01)
     }
 
     // MARK: Alerts
@@ -829,7 +829,7 @@ struct ScrolledPast: ViewModifier {
             content.onScrollGeometryChange(for: Bool.self) { g in
                 g.contentOffset.y + g.contentInsets.top > distance
             } action: { _, now in
-                withAnimation(.easeInOut(duration: 0.2)) { past = now }
+                withAnimation(Motion.fade) { past = now }
             }
         } else {
             content

@@ -128,6 +128,8 @@ final class Watcher: ObservableObject {
     }
     /// The Mac the pictures come from (the snapshots are kept per Mac).
     var macID: () -> UUID? = { nil }
+    /// The window in hand is about to give way to another (before anything of it changes).
+    var onLeaving: () -> Void = {}
     private var keepTask: Task<Void, Never>?
 
     /// Keeps what's on screen now as this window's last picture.
@@ -142,6 +144,10 @@ final class Watcher: ObservableObject {
         if videoSize != nil, let frame = video.displayedFrame() { WindowSnapshots.save(frame, key: key) }
         else if let image { WindowSnapshots.save(image, key: key) }
         WindowSnapshots.keep(focus: focus, key: key)
+        // Its corners, read at this very picture's size: the next open wears them from the start.
+        if let mask, let size = videoSize ?? image?.size, mask.fits(width: Int(size.width), height: Int(size.height)) {
+            WindowSnapshots.keep(mask: mask, key: key)
+        }
     }
 
     /// The video's frame on screen, held as the picture under the canvas: the decoder fails when
@@ -286,6 +292,8 @@ final class Watcher: ObservableObject {
         }
         // The window it leaves keeps its picture for next time.
         if switching, isOpen { keepPicture() }
+        // (And is read as it shows now, for the slide to the next: `WindowSwitch`.)
+        if switching, isShowing { onLeaving() }
         if !isOpen { watchCount &+= 1; response.reset(); responseLast = nil; responseMedian = nil }
         switchedAt = switching && isOpen ? Date() : nil
         self.target = target
@@ -329,6 +337,9 @@ final class Watcher: ObservableObject {
         if switching || !isOpen {
             let key = WindowSnapshots.key(mac: macID(), target: target)
             lastPicture = WindowSnapshots.cached(key)
+            // Its corners as the Mac last read them, until this open's own read comes (the kept
+            // picture and the first frames used to go round, square, round).
+            if !isDesktop, mask == nil, let kept = WindowSnapshots.mask(key) { mask = kept }
             // Where you type in it, as it was: the view opens framed on it at once (the kept
             // picture and the live one alike) instead of gliding there when the Mac says so.
             if focus == nil, lastPicture != nil { focus = WindowSnapshots.focus(key) }
@@ -344,13 +355,16 @@ final class Watcher: ObservableObject {
         // (The glance taken in hand is the same window, its picture already here.)
         if switching || opening { beginArranging(fresh: switching || !wasOpen) }
         if glancing { glancing = false; wantsAutoFit = true }
+        let sentBefore = shapeSentAt
         start()
         // A window switched to takes the view's shape ahead too (Nov 8 2026: it arrived at the
         // Mac's own wide shape and reshaped a second later — the review's flip). The Nov 7 rule
         // (a window flipped past is never reshaped) gives way: the Mac puts each back as the
         // view leaves it (`putBackAutoFit` on the next switch), so a pass-through costs the Mac
         // a reshape and a restore, and the phone nothing.
-        if wantsAutoFit { shapeAhead() }
+        // (Once: `start` sends it itself for a live window it had shaped — a glance taken in hand
+        // sent it twice, and the Mac held its frames for a reshape each time.)
+        if wantsAutoFit, shapeSentAt == sentBefore { shapeAhead() }
         // The mic, every time the window view opens (a switch keeps the page).
         if opening { input.opened() }
         log?.add("watching opened")
@@ -625,6 +639,11 @@ final class Watcher: ObservableObject {
 
     /// The pose the view was last measured in: its size stands for the next window's there only.
     private var viewerPose: FoldPose?
+    /// That measure was the view at rest — not with the keyboard or the cover's trackpad up, which
+    /// take the window's room for a moment (Dec 9 2026: a window closed with the keyboard up left
+    /// "362×278" as the view, the next open sent that ahead, and the window was shaped twice —
+    /// "arranged in 2875 ms" on his cover).
+    private var viewerRest = true
 
     /// Every window view on screen that measures, by its own id, in the order they came (Nov 9
     /// 2026). While two layouts cross — a turn, a fold, full screen — both measure, and whichever
@@ -660,6 +679,7 @@ final class Watcher: ObservableObject {
         viewerSize = m.size
         viewerFills = m.fill
         viewerPose = input.pose
+        viewerRest = viewAtRest
         // (The size is remembered for the pose only once it has held still and the window was
         // shaped to it — `applyAutoFit` — never on a measure passing through.)
         measuredAt = Date()
@@ -849,14 +869,17 @@ final class Watcher: ObservableObject {
         autoFitTask?.cancel()
         guard wantsAutoFit, isOpen, !glancing, !sizedByHand, let target, takesShape(target) else { return }
         let now = Date()
-        let wait = max(Self.settle - now.timeIntervalSince(measuredAt),
-                       Self.settleAfterAsk - now.timeIntervalSince(shapeAskedAt),
+        // (A measure this pose has settled at before needs no waiting out.)
+        let known = measureIsKnown
+        let settle = known ? Self.knownSettle : Self.settle
+        let wait = max(settle - now.timeIntervalSince(measuredAt),
+                       (known ? Self.knownSettle : Self.settleAfterAsk) - now.timeIntervalSince(shapeAskedAt),
                        switchedAt.map { Self.dwell - now.timeIntervalSince($0) } ?? 0, 0.05)
         autoFitTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(wait * 1e9))
             guard let self, !Task.isCancelled else { return }
             // Still moving (a measure came in meanwhile and didn't reschedule): wait again.
-            if Date().timeIntervalSince(self.measuredAt) < Self.settle - 0.01 { self.autoFitSoon(); return }
+            if Date().timeIntervalSince(self.measuredAt) < settle - 0.01 { self.autoFitSoon(); return }
             self.applyAutoFit()
         }
     }
@@ -912,15 +935,18 @@ final class Watcher: ObservableObject {
         guard isDesktop || macFeatures().contains(WatchShape.aheadFeature),
               !glancing, !sizedByHand, let target, takesShape(target),
               !fullScreen else { return }
-        // This pose's measure, from this launch or the last (`viewSizeKey`).
-        var size = viewerPose == input.pose && viewerFills == fillsView ? viewerSize : .zero
+        // This pose's measure, from this launch or the last (`viewSizeKey`) — the live one only
+        // if it was taken at rest (the keyboard's or the trackpad's squeezed view never goes).
+        var size = measureIsThisPose && viewerRest ? viewerSize : .zero
         var remembered = false
-        if size.width <= 40 || size.height <= 40,
-           let kept = UserDefaults.standard.array(forKey: Self.viewSizeKey(input.pose, fill: fillsView)) as? [CGFloat], kept.count == 2 {
-            size = CGSize(width: kept[0], height: kept[1])
+        if size.width <= 40 || size.height <= 40, let kept = Self.keptViewSize(input.pose, fill: fillsView) {
+            size = kept
             remembered = true
         }
-        guard Self.plausible(size) else { return }
+        guard Self.plausible(size) else {
+            log?.add("watching: no shape ahead — this view (\(input.pose.name), \(fillsView ? "fill" : "fit")) hasn't been measured at rest yet")
+            return
+        }
         if isDesktop {
             guard giveScreen(size) else { return }
             shapeSent = size
@@ -942,6 +968,34 @@ final class Watcher: ObservableObject {
 
     /// Where the view's size in a pose is kept between launches (for the shape ahead).
     private static func viewSizeKey(_ pose: FoldPose, fill: Bool) -> String { "watch.viewSize2.\(pose.name).\(fill ? "fill" : "fit")" }
+    /// (Flat on the inner screen the view says it fills while the pose isn't a folded one, so the
+    /// size was kept under "fill" and looked for under "fit": never found, and nothing went ahead
+    /// in those poses — Dec 9 2026, the log's "measured filling while the pose fits". A folded
+    /// pose takes only its half's own; any other, whichever the pose's view kept.)
+    private static func keptViewSize(_ pose: FoldPose, fill: Bool) -> CGSize? {
+        for f in fill ? [true] : [false, true] {
+            if let kept = UserDefaults.standard.array(forKey: viewSizeKey(pose, fill: f)) as? [CGFloat], kept.count == 2 {
+                return CGSize(width: kept[0], height: kept[1])
+            }
+        }
+        return nil
+    }
+    /// The live measure is this pose's own view (folded: the half's, never the phone layout's
+    /// still fading out).
+    private var measureIsThisPose: Bool { viewerPose == input.pose && (!fillsView || viewerFills) }
+
+    /// The view measures what this pose settled at the last time (Dec 9 2026): it has arrived,
+    /// there's no layout on its way somewhere to wait out. After a fold or a turn the shape used
+    /// to go 0.9 s after the pose whatever the view said — his log: "pose: laptop" … 0.95 s …
+    /// "takes the view's shape", the cover up meanwhile.
+    private var measureIsKnown: Bool {
+        // (Whatever pose it was measured in: a fold that leaves the view as it is — flat on its
+        // side to the book — sends no new measure, and its size is the new pose's all the same.)
+        guard !fillsView || viewerFills, viewerRest, !fullScreen,
+              let kept = Self.keptViewSize(input.pose, fill: fillsView) else { return false }
+        return abs(viewerSize.width - kept.width) < 3 && abs(viewerSize.height - kept.height) < 3
+    }
+    private static let knownSettle: TimeInterval = 0.2
 
     /// The view leaves a window it shaped by itself: the Mac puts it back as it was.
     private func putBackAutoFit() {
@@ -1222,7 +1276,7 @@ final class Watcher: ObservableObject {
         let whole: Bool
         if isDesktop, wholeWindow {
             whole = true
-        } else if let picture = lastPicture, viewerSize.width > 40, viewerSize.height > 40, viewerPose == input.pose, viewerFills == fillsView {
+        } else if let picture = lastPicture, viewerSize.width > 40, viewerSize.height > 40, measureIsThisPose {
             whole = ViewerScrollView.opensWhole(image: picture.size, view: viewerSize, viewKey: viewKey)
         } else {
             whole = false

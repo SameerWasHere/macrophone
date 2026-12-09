@@ -100,9 +100,14 @@ struct WatchTipCard: View {
         let open = tips.filter { !seen.contains($0.id) }
         let all = tips
         Group {
-            if watcher.phase == .live, inline || room >= 250, let tip = open.first, let at = all.firstIndex(of: tip) {
+            // The strip holds its row whatever the window is doing (Dec 9 2026): it came only once
+            // the window was live and left on every switch, so the window opened a row too tall
+            // and shrank as the tip arrived — each open and each switch (the viewer's log: "view
+            // 402×576" … "402×422" over a dozen frames). Not live, it's there unseen.
+            if inline || watcher.phase == .live, inline || room >= 250, let tip = open.first, let at = all.firstIndex(of: tip) {
                 if inline {
                     strip(tip, at: at, of: all.count, left: open.count)
+                        .watchLive(watcher.phase)
                         .id(tip.id)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 } else {

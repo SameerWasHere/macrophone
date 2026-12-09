@@ -313,7 +313,7 @@ private struct WindowAnswer: View {
         }
         .onAppear {
             withAnimation(.timingCurve(0.2, 0.7, 0.3, 1, duration: 0.85)) { wave = true }
-            withAnimation(.easeOut(duration: 0.16)) { lit = true }
+            withAnimation(Motion.press) { lit = true }
             withAnimation(.easeInOut(duration: 0.7).delay(0.28)) { gone = true }
         }
     }

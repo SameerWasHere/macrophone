@@ -220,6 +220,7 @@ final class AppModel: ObservableObject {
         watcher.sendFit = { [weak self] f in self?.client.watchFit(f) ?? false }
         watcher.macFeatures = { [weak self] in self?.client.macFeatures ?? [] }
         watcher.macID = { [weak self] in self?.pairedMac?.id }
+        watcher.onLeaving = { WindowSwitch.shared.leaving() }
         macAudio.log = log
         macAudio.attach(client)
         macAudio.bind(watcher: watcher, recorderPhase: recorder.$phase.eraseToAnyPublisher(), remote: $isRemote.eraseToAnyPublisher(),
@@ -1793,6 +1794,7 @@ final class AppModel: ObservableObject {
         guard list.count > 1 else { return nil }
         let at = watcher.target.flatMap { t in list.firstIndex { t.matches($0) } }
         let t = list[at.map { ($0 + step + list.count) % list.count } ?? 0]
+        WindowSwitch.shared.step = step < 0 ? -1 : 1
         return watchSession(t) ? t : nil
     }
 

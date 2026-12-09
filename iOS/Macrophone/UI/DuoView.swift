@@ -678,7 +678,7 @@ struct InnerMic: View {
 
     private func hide(animated: Bool) {
         guard shown else { return }
-        if animated { withAnimation(.easeOut(duration: 0.1)) { shown = false } } else {
+        if animated { withAnimation(Motion.press) { shown = false } } else {
             var t = Transaction(animation: nil); t.disablesAnimations = true
             withTransaction(t) { shown = false }
         }
@@ -731,7 +731,7 @@ struct InnerMic: View {
         // Placed first, then faded in there (a frame later, so the move is never part of the fade).
         Task { @MainActor in
             guard clock.target == t else { return }
-            withAnimation(main.reduceMotion ? .easeInOut(duration: 0.15) : .easeOut(duration: 0.15)) { shown = true }
+            withAnimation(main.reduceMotion ? Motion.press : Motion.press) { shown = true }
         }
     }
 }
@@ -799,7 +799,7 @@ struct DuoFullScreen: View {
                 .overlay(alignment: .bottom) { MacPermissionBanner(watcher: watcher) }
                 .overlay {
                     // The words over the whole picture, darkened (Dec 8 2026; a card at its foot before).
-                    if main.showLiveWords {
+                    if main.showLiveWords, watcher.isShowing {
                         main.wordsOverWindow(corner: 0, inset: EdgeInsets(top: top, leading: 0, bottom: 0, trailing: 0))
                     }
                 }
@@ -866,7 +866,7 @@ struct DuoFullScreen: View {
         Haptics.grab()
         padClock.last = Date()
         padClock.holding = held
-        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.2, dampingFraction: 0.85)) { padAt = p }
+        withAnimation(reduceMotion ? Motion.press : Motion.quick) { padAt = p }
         input.show(.trackpad, quiet: true)
         armPad()
         return true
@@ -933,7 +933,7 @@ struct DuoFullScreen: View {
         // Lit while the pad is up: white on the accent, over the glass (as Paste & Send).
         .background(Circle().fill(Light.cyan).opacity(on ? 1 : 0))
         .watchGlass(Circle())
-        .animation(.easeOut(duration: 0.2), value: on)
+        .animation(Motion.appear, value: on)
         .disabled(main.showLiveWords)
         .accessibilityLabel("Trackpad")
         .accessibilityValue(on ? "On" : "Off")
@@ -1020,7 +1020,7 @@ struct FloatingMic<Exit: View, Trackpad: View>: View {
                 main.floatingMicButton(size: Self.size)
             }
             .scaleEffect(dragging ? 1.06 : 1)
-            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: dragging)
+            .animation(Motion.quick, value: dragging)
             .position(centre)
             // Undo, while the Mac can take the paste back: just above the lip, with the mic
             // wherever he left it — the exit sits beside the disc, so the two never meet.
@@ -1041,7 +1041,7 @@ struct FloatingMic<Exit: View, Trackpad: View>: View {
             }
         }
         .opacity(idle && !main.isRecording ? 0.45 : 1)
-        .animation(.easeInOut(duration: 0.4), value: idle)
+        .animation(Motion.ease, value: idle)
         // Any touch on the trio wakes it (the buttons' own taps still land).
         .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in wake() }.onEnded { _ in wake() })
         .onAppear { rest() }
@@ -1220,7 +1220,9 @@ struct DuoMacHalf: View {
             // becomes the text input area"). Only here: the card over the mic on the deck is gone
             // (it was "scrunched up in this small area", worst on the Duo).
             .overlay {
-                if main.showLiveWords {
+                // (Only over a window in hand: built while it was merely glanced — this page hidden —
+                // its copy of the words said where "the words" were, and they never flew.)
+                if main.showLiveWords, watcher.isShowing {
                     main.wordsOverWindow(corner: corner, inset: EdgeInsets(top: bezel, leading: bezel, bottom: bezel, trailing: bezel))
                 }
             }
@@ -1366,7 +1368,7 @@ struct DuoDeck: View {
                     .foregroundStyle(Ink.tertiary)
                     .accessibilityHidden(true)
                     .allowsHitTesting(false)
-                    .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.08)),
+                    .transition(.asymmetric(insertion: .opacity.animation(Motion.appear.delay(0.08)),
                                             removal: .opacity.animation(Motion.leave)))
                 }
             }
@@ -1441,6 +1443,8 @@ struct DuoGlance: View {
                 // Live, the pictures still coming: the same screen, without its controls.
                 pictured(watcher.videoSize ?? watcher.image?.size ?? watcher.lastPicture?.size, connecting: false) {
                     WatchWindow(watcher: watcher, interactive: false, bezelWidth: bezelWidth, corner: corner, fill: true, dormant: dormant)
+                        // Where the glanced window is: the words fly into it as they go (Dec 9 2026).
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { InnerWindowSpot.shared.glance = $0 }
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("\(watcher.name)'s window on your Mac, live")
@@ -1487,8 +1491,8 @@ struct DuoGlance: View {
             }
         }
         .task(id: keptKey) { kept = WindowSnapshots.load(keptKey) }
-        .animation(.easeInOut(duration: 0.25), value: model.settling)
-        .animation(.easeInOut(duration: 0.25), value: model.reconnecting)
+        .animation(Motion.fade, value: model.settling)
+        .animation(Motion.fade, value: model.reconnecting)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Your Mac")
     }
@@ -1559,7 +1563,7 @@ struct DuoGlance: View {
                         }
                     }
                     .frame(height: FrontWindowLook.height)
-                    .animation(.easeInOut(duration: 0.25), value: model.frontOffer)
+                    .animation(Motion.fade, value: model.frontOffer)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)

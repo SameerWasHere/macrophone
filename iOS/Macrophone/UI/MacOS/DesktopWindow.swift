@@ -165,7 +165,7 @@ struct DesktopWindowCard: View {
             if (n.object as? String) == key { kept &+= 1 }
         }
         .animation(Motion.pick(Motion.settle, reduce: reduceMotion), value: key)
-        .animation(.easeInOut(duration: 0.2), value: canWatch)
+        .animation(Motion.fade, value: canWatch)
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
@@ -280,6 +280,6 @@ private struct CardPress: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .brightness(configuration.isPressed ? -0.04 : 0)
-            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+            .animation(Motion.press, value: configuration.isPressed)
     }
 }

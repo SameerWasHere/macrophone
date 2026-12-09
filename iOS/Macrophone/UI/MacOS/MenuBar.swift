@@ -38,7 +38,7 @@ struct MenuExtraStyle: ButtonStyle {
             .symbolRenderingMode(.monochrome)
             .foregroundStyle(on ? Light.cyan : Ink.ink)
             .opacity(enabled ? 1 : 0.35)
-            .animation(.easeOut(duration: 0.2), value: enabled)
+            .animation(Motion.appear, value: enabled)
             .frame(minWidth: 44, minHeight: MacOSLook.menuBar)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(configuration.isPressed ? Ink.ink.opacity(0.14) : .clear)

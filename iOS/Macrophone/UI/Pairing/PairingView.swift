@@ -280,7 +280,7 @@ struct PairingPanel: View {
                     .padding(.horizontal, 4)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .animation(.easeInOut(duration: 0.2), value: nameFocused)
+            .animation(Motion.fade, value: nameFocused)
         } buttons: {
             SetupButton(doneTitle) {
                 nameFocused = false

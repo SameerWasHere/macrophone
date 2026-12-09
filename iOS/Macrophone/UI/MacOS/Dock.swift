@@ -112,7 +112,7 @@ struct SendToDock: View {
                 .onAppear { if let selected { proxy.scrollTo(selected, anchor: .center) } }
                 .onChange(of: selected) { _, id in
                     guard let id else { return }
-                    withAnimation(Motion.pick(.snappy(duration: 0.35), reduce: reduceMotion)) { proxy.scrollTo(id, anchor: .center) }
+                    withAnimation(Motion.pick(Motion.arrive, reduce: reduceMotion)) { proxy.scrollTo(id, anchor: .center) }
                 }
             }
         }
@@ -131,7 +131,7 @@ struct SendToDock: View {
                 hover = near.flatMap { abs($0.value - x) < DockLook.icon * 0.8 ? $0.key : nil }
                 try? await Task.sleep(nanoseconds: 33_000_000)
             }
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { finger = nil; hover = nil }
+            withAnimation(Motion.snap) { finger = nil; hover = nil }
         }
         #endif
         .onDisappear { DockSpot.shared.pick = nil }
@@ -215,7 +215,7 @@ struct SendToDock: View {
                 }
             }
             .onEnded { v in
-                defer { withAnimation(Motion.pick(.spring(response: 0.3, dampingFraction: 0.75), reduce: reduceMotion)) { finger = nil; hover = nil } }
+                defer { withAnimation(Motion.pick(Motion.snap, reduce: reduceMotion)) { finger = nil; hover = nil } }
                 guard !overflows else { return }
                 let near = centres.min { abs($0.value - v.location.x) < abs($1.value - v.location.x) }
                 guard let near, abs(near.value - v.location.x) < DockLook.icon else { return }
@@ -525,6 +525,6 @@ private struct DockPress: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .brightness(configuration.isPressed ? -0.18 : 0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(Motion.press, value: configuration.isPressed)
     }
 }

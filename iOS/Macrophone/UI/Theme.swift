@@ -76,15 +76,30 @@ enum Motion {
     static let snap = Animation.spring(response: 0.25, dampingFraction: 0.7)
     static let arrive = Animation.spring(response: 0.35, dampingFraction: 0.85)
     static let depart = Animation.spring(response: 0.45, dampingFraction: 0.86)
+    /// One whole thing giving way to the next beside it (a window to the next window).
+    static let page = Animation.spring(response: 0.42, dampingFraction: 0.92)
+    /// A small thing moving a short way, with no bounce (a thumb, a switch, a row re-laying).
+    static let quick = Animation.spring(response: 0.22, dampingFraction: 0.85)
+
+    // The curves (Dec 9 2026): what fades or tints rather than moves. The app had 64 different
+    // timings — 0.18, 0.2, 0.22 and 0.25 s for the same kind of fade from one view to the next.
+    /// A touch answered: a press's wash, a highlight, a small thing flipping.
+    static let press = Animation.easeOut(duration: 0.12)
+    /// Something coming in, or going.
+    static let appear = Animation.easeOut(duration: 0.2)
+    /// One thing for another: a cross-fade, a tint, a state changing in place.
+    static let fade = Animation.easeInOut(duration: 0.22)
+    /// A larger change of state, taken a little slower.
+    static let ease = Animation.easeInOut(duration: 0.3)
 
     /// What leaves when another layout takes its place: gone at once, so it never shows through
     /// what arrives (Nov 4 2026 — the cover's row lingered, faded, under the window coming in).
-    static let leave = Animation.easeOut(duration: 0.12)
+    static let leave = press
     /// What arrives once something has left (`leave`): a short fade, after it.
     static let afterLeave = Animation.easeOut(duration: 0.22).delay(0.1)
 
     /// The spring, or a plain fade under Reduce Motion.
-    static func pick(_ a: Animation, reduce: Bool) -> Animation { reduce ? .easeInOut(duration: 0.2) : a }
+    static func pick(_ a: Animation, reduce: Bool) -> Animation { reduce ? fade : a }
 }
 
 extension AnyTransition {
